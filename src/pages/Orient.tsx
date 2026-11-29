@@ -1,11 +1,26 @@
-import { useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, type Orientation, type OrientRow } from '../api.ts'
 import { Layout, Problem, useTheme } from '../components/Layout.tsx'
 import { useLoad } from '../hooks.ts'
 
 type Set = (o: Orientation) => void
 type Run = (label: string, fn: () => Promise<void>) => Promise<void>
+
+/** One address per book: finds or makes its deck, then goes to wherever the learner left off. */
+export function StartBook() {
+  const bookId = Number(useParams().bookId)
+  const goals = useSearchParams()[0].has('goals') ? '?goals=1' : ''
+  const nav = useNavigate()
+  const [problem, setProblem] = useState<string | null>(null)
+  useEffect(() => {
+    api.openBook(bookId).then(
+      ({ deckId }) => nav(`/orient/${deckId}/${bookId}${goals}`, { replace: true }),
+      (e: Error) => setProblem(e.message),
+    )
+  }, [bookId, goals, nav])
+  return <Layout width="w-720"><Problem message={problem} /></Layout>
+}
 
 export function Orient() {
   const deckId = Number(useParams().deckId)
@@ -28,15 +43,23 @@ export function Orient() {
   }
   const set: Set = (orientation) => setData({ orientation })
   const o = data?.orientation ?? null
+  const [params, setParams] = useSearchParams()
+  const goals = params.has('goals')
+  const closeGoals = () => setParams({}, { replace: true })
 
-  if (o?.step === 'done') return <Grid o={o} set={set} run={run} busy={busy} problem={problem} reload={reload} />
+  if (o?.step === 'done' && !goals) return <Grid o={o} set={set} run={run} busy={busy} problem={problem} reload={reload} />
   return (
-    <Focus title={book.data?.title ?? ''} back={`/decks/${deckId}`} step={!o ? 1 : o.step === 'cases' ? 2 : o.step === 'map' ? 3 : 4}>
+    <Focus title={book.data?.title ?? ''} back={`/decks/${deckId}`} step={!o || goals ? 1 : o.step === 'cases' ? 2 : o.step === 'map' ? 3 : 4}>
       <Problem message={error} />
-      {data && !o && <Begin deckId={deckId} bookId={bookId} set={set} run={run} busy={busy} />}
-      {o?.step === 'cases' && <Cases o={o} set={set} run={run} busy={busy} />}
-      {o?.step === 'map' && <BookMap o={o} set={set} run={run} busy={busy} />}
-      {o?.step === 'surprise' && <Surprise o={o} set={set} run={run} busy={busy} />}
+      {data && (!o || goals) && <Begin deckId={deckId} bookId={bookId} old={o} set={(x) => { sessionStorage.removeItem(`cases-${x.id}`); set(x); closeGoals() }} keep={closeGoals} run={run} busy={busy} />}
+      {!goals && o?.step === 'cases' && <Cases key={o.id} o={o} set={set} run={run} busy={busy} />}
+      {!goals && o?.step === 'map' && <BookMap o={o} set={set} run={run} busy={busy} />}
+      {!goals && o?.step === 'surprise' && <Surprise o={o} set={set} run={run} busy={busy} />}
+      {o && !goals && (
+        <div style={{ marginLeft: -10 }}>
+          <button className="btn quiet" onClick={() => setParams({ goals: '1' })}>Change my goals</button>
+        </div>
+      )}
       <Problem message={problem} />
     </Focus>
   )
@@ -55,35 +78,43 @@ function Focus({ title, back, step, children }: { title: string; back: string; s
   )
 }
 
-function Begin({ deckId, bookId, set, run, busy }: { deckId: number; bookId: number; set: Set; run: Run; busy: string | null }) {
-  const [purpose, setPurpose] = useState<'apply' | 'change' | 'know' | null>(null)
-  const [anchor, setAnchor] = useState('')
-  const [audience, setAudience] = useState('')
-  const [due, setDue] = useState('')
-  const [baseline, setBaseline] = useState('')
-  const [questions, setQuestions] = useState(['', '', ''])
+function Begin({ deckId, bookId, old, set, keep, run, busy }: { deckId: number; bookId: number; old: Orientation | null; set: Set; keep: () => void; run: Run; busy: string | null }) {
+  const [purpose, setPurpose] = useState<'apply' | 'change' | 'know' | null>(old?.purpose ?? null)
+  const [anchor, setAnchor] = useState(old?.anchor ?? '')
+  const [audience, setAudience] = useState(old?.audience ?? '')
+  const [due, setDue] = useState(old?.due ?? '')
+  const [baseline, setBaseline] = useState(old?.baseline ?? '')
+  const [questions, setQuestions] = useState(() => (old?.purpose === 'know' ? old.rows.map((r) => r.label).slice(0, 7) : ['', '', '']))
+  // The goal carries over to another purpose; the answers that only fit the old one do not.
+  const choose = (p: 'apply' | 'change' | 'know') => {
+    setPurpose(p)
+    setAudience(p === old?.purpose ? old.audience : '')
+    setBaseline(p === old?.purpose ? old.baseline : '')
+    setDue(p === old?.purpose ? old.due : '')
+  }
   const ready = purpose === 'apply' ? anchor.trim().length >= 8 : purpose === 'change' ? anchor.trim().length >= 8 && baseline.trim().length >= 40 : questions.filter((q) => q.trim()).length >= 2
 
   return (
     <>
       <h1>What is this book for?</h1>
+      {old && <p className="muted">Continuing here makes new questions and removes your answers and grid for this book. Cards you already made stay.</p>}
       <div className="stack">
         <label className="choice">
-          <input type="radio" name="purpose" checked={purpose === 'apply'} onChange={() => setPurpose('apply')} />
+          <input type="radio" name="purpose" checked={purpose === 'apply'} onChange={() => choose('apply')} />
           <div className="stack gap-4">
             <span className="strong">To use at work</span>
             <span className="muted">You have something to make or decide, and the book should change how you do it.</span>
           </div>
         </label>
         <label className="choice">
-          <input type="radio" name="purpose" checked={purpose === 'change'} onChange={() => setPurpose('change')} />
+          <input type="radio" name="purpose" checked={purpose === 'change'} onChange={() => choose('change')} />
           <div className="stack gap-4">
             <span className="strong">To change something in myself</span>
             <span className="muted">How you think, decide or act. Habits, confidence, focus, health, relationships.</span>
           </div>
         </label>
         <label className="choice">
-          <input type="radio" name="purpose" checked={purpose === 'know'} onChange={() => setPurpose('know')} />
+          <input type="radio" name="purpose" checked={purpose === 'know'} onChange={() => choose('know')} />
           <div className="stack gap-4">
             <span className="strong">To know</span>
             <span className="muted">You want to understand the subject and be able to explain it. A life, a period, a science, an argument.</span>
@@ -94,13 +125,13 @@ function Begin({ deckId, bookId, set, run, busy }: { deckId: number; bookId: num
       {purpose === 'apply' && (
         <>
           <label className="field">
-            <span>What do you have to make?</span>
-            <input className="input" autoFocus value={anchor} onChange={(e) => setAnchor(e.target.value)} placeholder="Rewrite the sales page for the course" />
+            <span>What do you have to make or decide?</span>
+            <input className="input" autoFocus={!old} value={anchor} onChange={(e) => setAnchor(e.target.value)} placeholder="One piece of work or one decision" />
           </label>
           <div className="row gap-16" style={{ alignItems: 'flex-start' }}>
             <label className="field grow">
               <span>For whom?</span>
-              <input className="input" value={audience} onChange={(e) => setAudience(e.target.value)} placeholder="Owners who have never heard of us" />
+              <input className="input" value={audience} onChange={(e) => setAudience(e.target.value)} placeholder="Who it is for" />
             </label>
             <label className="field" style={{ width: 200 }}>
               <span>By when?</span>
@@ -111,7 +142,7 @@ function Begin({ deckId, bookId, set, run, busy }: { deckId: number; bookId: num
             <span>The current version, if there is one</span>
             <textarea className="input" style={{ minHeight: 96 }} value={baseline} onChange={(e) => setBaseline(e.target.value)} placeholder="Paste it here. It is kept so you can compare later." />
           </label>
-          <p className="small faint">Nothing to make right now? Pick a page you already run, or a competitor's, and plan to rewrite it within seven days.</p>
+          <p className="small faint">Nothing to make or decide right now? Choose one of the other two above.</p>
         </>
       )}
 
@@ -119,7 +150,7 @@ function Begin({ deckId, bookId, set, run, busy }: { deckId: number; bookId: num
         <>
           <label className="field">
             <span>What do you want to change?</span>
-            <input className="input" autoFocus value={anchor} onChange={(e) => setAnchor(e.target.value)} placeholder="Stop talking myself out of bigger goals" />
+            <input className="input" autoFocus={!old} value={anchor} onChange={(e) => setAnchor(e.target.value)} placeholder="Stop talking myself out of bigger goals" />
           </label>
           <label className="field">
             <span>One recent moment when this got in your way. What happened, and what did you do?</span>
@@ -137,13 +168,13 @@ function Begin({ deckId, bookId, set, run, busy }: { deckId: number; bookId: num
         <>
           <label className="field">
             <span>What do you want to be able to explain?</span>
-            <input className="input" autoFocus value={anchor} onChange={(e) => setAnchor(e.target.value)} placeholder="How Leonardo worked and why he matters" />
+            <input className="input" autoFocus={!old} value={anchor} onChange={(e) => setAnchor(e.target.value)} placeholder="The subject, in your own words" />
           </label>
           <div className="field">
             <span>Questions you want answered, in your own words</span>
             <div className="stack gap-8">
               {questions.map((q, i) => (
-                <input key={i} className="input" value={q} onChange={(e) => setQuestions((qs) => qs.map((x, j) => (j === i ? e.target.value : x)))} placeholder={['How did he learn so many fields without schooling?', 'Why did he finish so few works?', 'What did his notebooks really contain?'][i] ?? 'Another question'} aria-label={`Question ${i + 1}`} />
+                <input key={i} className="input" value={q} onChange={(e) => setQuestions((qs) => qs.map((x, j) => (j === i ? e.target.value : x)))} placeholder={['Why …?', 'How did …?', 'What …?'][i] ?? 'Another question'} aria-label={`Question ${i + 1}`} />
               ))}
             </div>
             {questions.length < 5 && (
@@ -159,9 +190,10 @@ function Begin({ deckId, bookId, set, run, busy }: { deckId: number; bookId: num
 
       {purpose && (
         <div className="row gap-12">
-          <button className="btn primary" disabled={!ready || !!busy} onClick={() => run('Preparing', async () => set(await api.orientStart({ deckId, bookId, purpose, anchor, audience, due, baseline, questions })))}>
-            {busy ? 'Preparing…' : 'Continue'}
+          <button className="btn primary" disabled={!ready || !!busy} onClick={() => run('Preparing', async () => set(await api.orientStart({ deckId, bookId, purpose, anchor, audience, due, baseline, questions, replace: !!old })))}>
+            {busy ? 'Preparing…' : old ? 'Make new questions' : 'Continue'}
           </button>
+          {old && <button className="btn quiet" disabled={!!busy} onClick={keep}>Keep what I have</button>}
           <span className="small faint">{busy ? 'The tutor is reading the whole book for this. It can take a minute or two.' : 'The book stays shut for now.'}</span>
         </div>
       )}
@@ -171,7 +203,11 @@ function Begin({ deckId, bookId, set, run, busy }: { deckId: number; bookId: num
 
 function Cases({ o, set, run, busy }: { o: Orientation; set: Set; run: Run; busy: string | null }) {
   const [i, setI] = useState(0)
-  const [answers, setAnswers] = useState(() => o.rows.map((r) => ({ rowId: r.id, guess: '', sure: false })))
+  const [answers, setAnswers] = useState(() => {
+    const draft = JSON.parse(sessionStorage.getItem(`cases-${o.id}`) ?? '[]') as { rowId: number; guess: string; sure: boolean }[]
+    return o.rows.map((r) => draft.find((d) => d.rowId === r.id) ?? { rowId: r.id, guess: '', sure: false })
+  })
+  useEffect(() => sessionStorage.setItem(`cases-${o.id}`, JSON.stringify(answers)), [o.id, answers])
   const row = o.rows[i]
   const a = answers[i]
   const patch = (p: Partial<(typeof answers)[number]>) => setAnswers((as) => as.map((x, j) => (j === i ? { ...x, ...p } : x)))
@@ -360,6 +396,7 @@ function Grid({ o, set, run, busy, problem, reload }: { o: Orientation; set: Set
         <button className="btn secondary" type="submit" disabled={adding.trim().length < 4 || !!busy}>Add</button>
       </form>
       <div className="row" style={{ marginLeft: -10 }}>
+        <Link className="btn quiet" to={`${here}?goals=1`}>Change my goals</Link>
         <button className="btn quiet danger" onClick={() => setConfirm(true)}>Start this book over</button>
       </div>
       {confirm && (

@@ -3,6 +3,7 @@ import { extractText, getDocumentProxy } from 'unpdf'
 import { posix } from 'node:path'
 import type { DB } from './db.ts'
 import { tx } from './db.ts'
+import { createDeck } from './decks.ts'
 
 export type Section = { title: string; text: string }
 export type Parsed = { title: string; author: string; format: 'epub' | 'pdf' | 'text'; sections: Section[] }
@@ -171,6 +172,7 @@ export function listBooks(db: DB) {
   const books = db.prepare('SELECT * FROM books ORDER BY title COLLATE NOCASE').all() as BookRow[]
   const counts = db.prepare('SELECT book_id, COUNT(*) AS n FROM sections GROUP BY book_id').all() as { book_id: number; n: number }[]
   const links = db.prepare('SELECT db.book_id, d.id, d.name FROM deck_books db JOIN decks d ON d.id = db.deck_id ORDER BY d.name').all() as { book_id: number; id: number; name: string }[]
+  const started = db.prepare('SELECT book_id, step FROM orientations ORDER BY created_at').all() as { book_id: number; step: string }[]
   return books.map((b) => ({
     id: b.id,
     title: b.title,
@@ -178,8 +180,27 @@ export function listBooks(db: DB) {
     format: b.format,
     words: Math.round(b.chars / 6),
     sections: counts.find((c) => c.book_id === b.id)?.n ?? 0,
+    // Where the learner stands with it: not started, part way through starting, or reading.
+    stage: stageOf(started.filter((s) => s.book_id === b.id).map((s) => s.step)),
     decks: links.filter((l) => l.book_id === b.id).map((l) => ({ id: l.id, name: l.name })),
   }))
+}
+
+function stageOf(steps: string[]): 'new' | 'starting' | 'reading' {
+  return steps.includes('done') ? 'reading' : steps.length ? 'starting' : 'new'
+}
+
+/** The deck to open a book in: where it was started, else where it is linked, else one made for it. */
+export function bookDeck(db: DB, bookId: number): number {
+  const book = db.prepare('SELECT title FROM books WHERE id = ?').get(bookId) as { title: string } | undefined
+  if (!book) throw new Error('That book is not in the library.')
+  const row = db
+    .prepare("SELECT l.deck_id AS id FROM deck_books l LEFT JOIN orientations o ON o.deck_id = l.deck_id AND o.book_id = l.book_id WHERE l.book_id = ? ORDER BY o.id IS NULL, o.step <> 'done', l.linked_at LIMIT 1")
+    .get(bookId) as { id: number } | undefined
+  if (row) return row.id
+  const deckId = createDeck(db, book.title)
+  setDeckBooks(db, deckId, [bookId])
+  return deckId
 }
 
 /** Replace the set of books linked to a deck, keeping the reading position of those that stay. */

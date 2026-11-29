@@ -49,11 +49,11 @@ export type Stats = {
   answers: { label: string; count: number }[]
   totalCards: number
 }
-export type Today = { decks: { id: number; name: string; counts: Counts }[]; total: Counts; minutes: number; studiedDays: number; hasDecks: boolean; learn: { id: number; name: string; inProgress: boolean }[] }
+export type Today = { decks: { id: number; name: string; counts: Counts }[]; total: Counts; minutes: number; studiedDays: number; hasDecks: boolean; learn: { id: number; name: string; inProgress: boolean }[]; books: Book[] }
 export type Note = { id: number; type: string; fields: Record<string, string>; source: string; tags: string; deckId: number | null; cards: { id: number; front: string; back: string }[] }
 export type ImportSummary = { decks: number; notes: number; cards: number; alreadyHad: number; media: number; reviews: number }
 
-export type Book = { id: number; title: string; author: string; format: string; words: number; sections: number; decks: { id: number; name: string }[] }
+export type Book = { id: number; title: string; author: string; format: string; words: number; sections: number; stage: 'new' | 'starting' | 'reading'; decks: { id: number; name: string }[] }
 export type BookDetail = { id: number; title: string; author: string; format: string; chars: number; sections: { ord: number; title: string; chars: number }[]; decks: { id: number; name: string }[] }
 export type SectionText = { book: { id: number; title: string; author: string }; ord: number; title: string; text: string; last: number }
 export type ProposedCard = { type: 'basic' | 'cloze' | 'case'; front: string; back: string }
@@ -101,6 +101,7 @@ export type Orientation = {
   anchor: string
   audience: string
   due: string
+  baseline: string
   kind: string
   step: 'cases' | 'map' | 'surprise' | 'done'
   commitment: string
@@ -111,7 +112,7 @@ export type Orientation = {
   surprise: { rowId: number; label: string; guess: string; passage: string; section: string } | null
   rows: OrientRow[]
 }
-export type OrientStart = { deckId: number; bookId: number; purpose: 'apply' | 'change' | 'know'; anchor: string; audience?: string; due?: string; baseline?: string; questions?: string[] }
+export type OrientStart = { deckId: number; bookId: number; purpose: 'apply' | 'change' | 'know'; anchor: string; audience?: string; due?: string; baseline?: string; questions?: string[]; replace?: boolean }
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response
@@ -146,6 +147,7 @@ export const api = {
   anki: () => call<{ profiles: string[]; lastImport: string | null }>('/api/anki'),
   tutor: () => call<{ mode: 'api' | 'claude-code' | 'none' }>('/api/tutor'),
   books: () => call<{ books: Book[] }>('/api/books'),
+  openBook: (id: number) => call<{ deckId: number }>(`/api/books/${id}/open`, { method: 'POST' }),
   book: (id: number) => call<BookDetail>(`/api/books/${id}`),
   section: (bookId: number, ord: number) => call<SectionText>(`/api/books/${bookId}/sections/${ord}`),
   addBook: (file: File) => call<{ id: number; title: string; author: string; sections: number }>(`/api/books?name=${encodeURIComponent(file.name)}`, { method: 'POST', body: file }),

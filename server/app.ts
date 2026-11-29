@@ -12,7 +12,7 @@ import { stats } from './stats.ts'
 import { findAnkiProfiles, importAnki } from './anki-import.ts'
 import { newSched, type Rating } from './scheduler.ts'
 import { dayStart, DAY_MS } from './time.ts'
-import { deckBooks, listBooks, parseBook, saveBook, setDeckBooks } from './books.ts'
+import { bookDeck, deckBooks, listBooks, parseBook, saveBook, setDeckBooks } from './books.ts'
 import { explain, finish, ideaView, learnState, lockGuess, nextIdea, skipIdea, suggestGrade, type ProposedCard } from './learn.ts'
 import { addRow, answerCases, chooseStart, commit, deleteRow, findOrientation, openRow, orientationView, restart, startOrientation, updateRow, type StartInput } from './orient.ts'
 import { makeTutor, TutorError, type Tutor } from './tutor.ts'
@@ -40,7 +40,7 @@ const MIME: Record<string, string> = {
 
 function file(path: string): Response | null {
   if (!existsSync(path) || !statSync(path).isFile()) return null
-  return new Response(readFileSync(path), { headers: { 'content-type': MIME[extname(path).toLowerCase()] ?? 'application/octet-stream', 'cache-control': 'max-age=3600' } })
+  return new Response(readFileSync(path), { headers: { 'content-type': MIME[extname(path).toLowerCase()] ?? 'application/octet-stream', 'cache-control': extname(path) === '.html' ? 'no-cache' : 'max-age=3600' } })
 }
 
 class Problem extends Error {}
@@ -210,8 +210,14 @@ export function createApp(cfg: AppConfig) {
       studiedDays: new Set(days.map((r) => dayStart(r.review_at))).size,
       learn: top
         .map((d) => ({ id: d.id, name: d.name, ...learnState(db, d.id, now) }))
+        // A book still being started is continued from its own row, not from two places.
+        .filter((d) => {
+          const steps = db.prepare('SELECT step FROM orientations WHERE deck_id = ?').all(d.id) as { step: string }[]
+          return !steps.length || steps.some((s) => s.step === 'done')
+        })
         .filter((d) => d.openIdeaId !== null || (d.hasMore && d.doneToday === 0))
         .map((d) => ({ id: d.id, name: d.name, inProgress: d.openIdeaId !== null })),
+      books: listBooks(db),
       hasDecks: top.length > 0,
     })
   })
@@ -251,6 +257,8 @@ export function createApp(cfg: AppConfig) {
     const last = (db.prepare('SELECT MAX(ord) AS n FROM sections WHERE book_id = ?').get(book.id) as { n: number }).n
     return c.json({ book: { id: book.id, title: book.title, author: book.author }, ...section, last })
   })
+
+  app.post('/api/books/:id/open', (c) => c.json({ deckId: bookDeck(db, bookOrFail(id(c.req.param('id'))).id) }))
 
   app.patch('/api/books/:id', async (c) => {
     const book = bookOrFail(id(c.req.param('id')))

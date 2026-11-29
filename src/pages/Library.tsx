@@ -6,6 +6,12 @@ import { useLoad } from '../hooks.ts'
 
 const FORMAT: Record<string, string> = { epub: 'EPUB file', pdf: 'PDF file', text: 'Text file' }
 
+export const STAGE = {
+  new: { action: 'Set goals and start', note: 'Not started' },
+  starting: { action: 'Continue', note: 'Goals set, not finished starting' },
+  reading: { action: 'Open', note: 'Started' },
+}
+
 export function Library() {
   const { data, error } = useLoad(api.books, [])
   const nav = useNavigate()
@@ -26,9 +32,9 @@ export function Library() {
         <div className="table">
           <div className="thead label">
             <span className="grow">Book</span>
-            <span className="col-m">Came in as</span>
             <span className="col-m">State</span>
             <span className="col-m">Deck</span>
+            <span className="col-m" />
           </div>
           {data.books.map((b) => (
             <div key={b.id} className="tr click" role="link" tabIndex={0} onClick={() => nav(`/library/${b.id}`)} onKeyDown={(e) => e.key === 'Enter' && nav(`/library/${b.id}`)}>
@@ -36,11 +42,13 @@ export function Library() {
                 <span className="strong">{b.title}</span>
                 {b.author && <span className="small faint">{b.author}</span>}
               </span>
-              <span className="col-m small muted">{FORMAT[b.format] ?? b.format}</span>
               <span className="col-m small muted">
-                Ready. {b.sections} {b.sections === 1 ? 'part' : 'parts'}
+                {STAGE[b.stage].note}
               </span>
               <span className={`col-m small ${b.decks.length ? 'muted' : 'faint'}`}>{b.decks.length ? b.decks.map((d) => d.name).join(', ') : 'Not linked'}</span>
+              <span className="col-m" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+                <Link className="btn secondary" to={`/start/${b.id}`}>{STAGE[b.stage].action}</Link>
+              </span>
             </div>
           ))}
         </div>
@@ -69,7 +77,7 @@ export function AddBook() {
     setProblem(null)
     try {
       const book = await api.addBook(file)
-      nav(`/library/${book.id}?new=1`)
+      nav(`/start/${book.id}`)
     } catch (e) {
       setProblem((e as Error).message)
       setBusy(null)
@@ -187,18 +195,7 @@ export function BookPage() {
         {FORMAT[data.format] ?? data.format}. {data.sections.length} {data.sections.length === 1 ? 'part' : 'parts'}, about {words.toLocaleString()} words.
       </p>
       <div className="row">
-        <button
-          className="btn primary"
-          onClick={() =>
-            run(async () => {
-              // A book is started inside a deck. One is made for it if it has none.
-              const deckId = data.decks[0]?.id ?? (await api.createDeck(data.title, null, { bookIds: [id] })).id
-              nav(`/orient/${deckId}/${id}`)
-            }, () => undefined)
-          }
-        >
-          {data.decks.length ? 'Start or open this book' : 'Start this book'}
-        </button>
+        <Link className="btn primary" to={`/start/${id}`}>{data.decks.length ? 'Start or open this book' : 'Set goals and start'}</Link>
       </div>
       <div className="stack gap-12">
         <h2>Decks</h2>

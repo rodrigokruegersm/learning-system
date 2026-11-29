@@ -3,11 +3,11 @@ import { NavLink } from 'react-router-dom'
 
 const NAV: [string, string][] = [
   ['/', 'Today'],
+  ['/library', 'Library'],
   ['/decks', 'Decks'],
   ['/add', 'Add'],
   ['/browse', 'Browse'],
   ['/stats', 'Stats'],
-  ['/library', 'Library'],
 ]
 
 export function useTheme() {

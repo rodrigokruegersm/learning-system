@@ -68,7 +68,7 @@ thesis_start and thesis_end: the first and last six to ten words of ONE sentence
 
 For every row also return:
 - section: the number of the section where the book best addresses it, or -1 if the book does not.
-- passage_start and passage_end: the first and last six to ten words of one continuous passage of about 60 to 180 words in that section where the author addresses it in their own words, copied character for character. Leave empty when section is -1. Where several passages address it, choose the one a first-time reader can follow on its own: the plainest statement of the point, starting at the beginning of a thought, not one that leans on earlier pages or is mostly quotation.
+- passage_start and passage_end: the first and last six to ten words of one continuous passage of about 60 to 180 words in that section where the author addresses it in their own words, copied character for character. Leave empty when section is -1.
 - rubric: two or three short criteria a correct explanation of the author's answer would meet, based only on that passage. They are fixed now and used later to grade the learner.
 
 The learner sees only the label and the prompt, never the rubric, and has not read the book. ${DATA_RULE}`
@@ -184,6 +184,7 @@ export function orientationView(db: DB, id: number) {
     anchor: o.anchor,
     audience: o.audience,
     due: o.due,
+    baseline: o.baseline,
     kind: o.kind,
     step: o.step,
     commitment: o.commitment,
@@ -222,7 +223,7 @@ export function orientationView(db: DB, id: number) {
 }
 export type OrientationView = ReturnType<typeof orientationView>
 
-export type StartInput = { deckId: number; bookId: number; purpose: Purpose; anchor: string; audience?: string; due?: string; baseline?: string; questions?: string[] }
+export type StartInput = { deckId: number; bookId: number; purpose: Purpose; anchor: string; audience?: string; due?: string; baseline?: string; questions?: string[]; replace?: boolean }
 
 /** Step 1: the learner names what the book is for. The tutor then prepares the rows from the whole book. */
 export async function startOrientation(db: DB, tutor: Tutor, input: StartInput, now = Date.now()): Promise<OrientationView> {
@@ -235,7 +236,8 @@ export async function startOrientation(db: DB, tutor: Tutor, input: StartInput, 
   if (input.purpose === 'know' && questions.length < 2) throw new Error('Write at least two questions you want answered.')
   const linked = db.prepare('SELECT 1 FROM deck_books WHERE deck_id = ? AND book_id = ?').get(input.deckId, input.bookId)
   if (!linked) throw new Error('That book is not linked to this deck.')
-  if (findOrientation(db, input.deckId, input.bookId)) throw new Error('This book is already started in this deck.')
+  const old = findOrientation(db, input.deckId, input.bookId)
+  if (old && !input.replace) throw new Error('This book is already started in this deck.')
   const secs = sections(db, input.bookId)
   const book = db.prepare('SELECT title, author FROM books WHERE id = ?').get(input.bookId) as { title: string; author: string }
   const head = `Book: ${book.title}${book.author ? ` by ${book.author}` : ''}`
@@ -250,6 +252,8 @@ export async function startOrientation(db: DB, tutor: Tutor, input: StartInput, 
   if (!made.length) throw new Error('The tutor could not prepare this book. Try again.')
   const thesis = span(secs, prep.thesis_section, prep.thesis_start, prep.thesis_end, 700)
   return tx(db, () => {
+    // Changed goals replace the old ones only now that the new questions exist.
+    if (old) restart(db, old)
     const id = Number(
       db
         .prepare('INSERT INTO orientations(deck_id, book_id, purpose, anchor, audience, due, baseline, kind, thesis, thesis_ord, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
@@ -262,7 +266,7 @@ export async function startOrientation(db: DB, tutor: Tutor, input: StartInput, 
       ins.run(id, i, r.label.trim().slice(0, 200), r.prompt.trim(), ord, passage, JSON.stringify(r.rubric.slice(0, 3)))
     })
     const deck = db.prepare('SELECT goal FROM decks WHERE id = ?').get(input.deckId) as { goal: string }
-    if (!deck.goal && input.purpose !== 'know') db.prepare('UPDATE decks SET goal = ? WHERE id = ?').run(anchor, input.deckId)
+    if ((!deck.goal || old) && input.purpose !== 'know') db.prepare('UPDATE decks SET goal = ? WHERE id = ?').run(anchor, input.deckId)
     return orientationView(db, id)
   })
 }

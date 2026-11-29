@@ -2,6 +2,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { api } from '../api.ts'
 import { CountsInline, Layout, Problem } from '../components/Layout.tsx'
 import { useLoad } from '../hooks.ts'
+import { STAGE } from './Library.tsx'
 
 export function TodayPage() {
   const { data, error } = useLoad(api.today, [])
@@ -48,20 +49,40 @@ export function TodayPage() {
                 3 minutes only
               </button>
             </div>
-            <div className="stack">
-              <hr className="rule" />
-              <div className="kv wide">
-                <span>All decks</span>
-                <CountsInline c={data.total} />
-              </div>
-              {data.decks.map((d) => (
-                <Link key={d.id} to={`/decks/${d.id}`} className="kv wide">
-                  <span>{d.name}</span>
-                  <CountsInline c={d.counts} />
-                </Link>
-              ))}
-            </div>
           </>
+        )}
+        {data && (
+          <div className="stack">
+            <span className="label" style={{ paddingBottom: 8 }}>Your books</span>
+            <hr className="rule" />
+            {data.books.map((b) => (
+              <div key={b.id} className="kv wide" style={{ alignItems: 'center' }}>
+                <span className="stack">
+                  <span>{b.title}</span>
+                  <span className="small faint" style={{ fontWeight: 400 }}>{STAGE[b.stage].note}</span>
+                </span>
+                <Link className={`btn ${b.stage === 'reading' ? 'quiet' : 'secondary'}`} to={`/start/${b.id}`}>{STAGE[b.stage].action}</Link>
+              </div>
+            ))}
+            <Link className="kv wide" to="/library/add">
+              <span>Add a book</span>
+            </Link>
+          </div>
+        )}
+        {data && cards > 0 && (
+          <div className="stack">
+            <hr className="rule" />
+            <div className="kv wide">
+              <span>All decks</span>
+              <CountsInline c={data.total} />
+            </div>
+            {data.decks.map((d) => (
+              <Link key={d.id} to={`/decks/${d.id}`} className="kv wide">
+                <span>{d.name}</span>
+                <CountsInline c={d.counts} />
+              </Link>
+            ))}
+          </div>
         )}
         {data && data.learn.length > 0 && (
           <div className="stack">

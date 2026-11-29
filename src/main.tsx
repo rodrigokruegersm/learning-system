@@ -15,7 +15,7 @@ import { StatsPage } from './pages/Stats.tsx'
 import { Study } from './pages/Study.tsx'
 import { AddBook, BookPage, Library, Reader } from './pages/Library.tsx'
 import { Learn } from './pages/Learn.tsx'
-import { Orient } from './pages/Orient.tsx'
+import { Orient, StartBook } from './pages/Orient.tsx'
 import { NewDeck } from './pages/NewDeck.tsx'
 import { TodayPage } from './pages/Today.tsx'
 
@@ -31,6 +31,7 @@ createRoot(document.getElementById('root')!).render(
         <Route path="/decks/:id" element={<Deck />} />
         <Route path="/learn/:deckId" element={<Learn />} />
         <Route path="/orient/:deckId/:bookId" element={<Orient />} />
+        <Route path="/start/:bookId" element={<StartBook />} />
         <Route path="/library" element={<Library />} />
         <Route path="/library/add" element={<AddBook />} />
         <Route path="/library/:id" element={<BookPage />} />

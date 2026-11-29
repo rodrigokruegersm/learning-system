@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseBook, saveBook, setDeckBooks } from '../server/books.ts'
+import { bookDeck, listBooks, parseBook, saveBook, setDeckBooks } from '../server/books.ts'
 import { openDb } from '../server/db.ts'
 import { createDeck } from '../server/decks.ts'
 import { explain, finish } from '../server/learn.ts'
@@ -80,6 +80,30 @@ describe('starting a book', () => {
     expect(o.rows[0].explanation).toContain('reader already wants')
     expect(o.rows[0].applied).toBe('Rewrote the first screen.')
     await expect(openRow(db, tutor, o.rows[0].id)).rejects.toThrow(/already explained/)
+  })
+
+  it('builds questions from a moment the reader described, and replaces goals only once new ones exist', async () => {
+    const { db, deck, book } = await setup()
+    const tutor = fakeTutor([prepared, prepared])
+    const goal = { deckId: deck, bookId: book, purpose: 'change' as const, anchor: 'Stop pricing too low' }
+    await expect(startOrientation(db, tutor, { ...goal, baseline: 'too short' })).rejects.toThrow(/recent moment/)
+    const first = await startOrientation(db, tutor, { ...goal, baseline: 'A client asked for a price and I halved it before answering them.' })
+    expect(tutor.prompts[0]).toContain('I halved it before answering')
+    expect(listBooks(db)[0].stage).toBe('starting')
+    await expect(startOrientation(db, tutor, { ...goal, baseline: first.baseline })).rejects.toThrow(/already started/)
+    const second = await startOrientation(db, tutor, { ...goal, anchor: 'Send proposals sooner', baseline: first.baseline, replace: true })
+    expect(second.anchor).toBe('Send proposals sooner')
+    await expect(startOrientation(db, tutor, { ...goal, baseline: first.baseline, replace: true })).rejects.toThrow(/unexpected tutor call/)
+    expect(db.prepare('SELECT COUNT(*) AS n FROM orientations').get()).toEqual({ n: 1 }) // a failed change keeps what was there
+  })
+
+  it('opens a book in its own deck, making one only when it has none', async () => {
+    const { db, deck, book } = await setup()
+    expect(bookDeck(db, book)).toBe(deck)
+    setDeckBooks(db, deck, [])
+    const made = bookDeck(db, book)
+    expect(made).not.toBe(deck)
+    expect(bookDeck(db, book)).toBe(made)
   })
 
   it('keeps a reader’s own questions word for word, and finds the passage for a question added later', async () => {
