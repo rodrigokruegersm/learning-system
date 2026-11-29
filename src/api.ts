@@ -114,6 +114,33 @@ export type Orientation = {
 }
 export type OrientStart = { deckId: number; bookId: number; purpose: 'apply' | 'change' | 'know'; anchor: string; audience?: string; due?: string; baseline?: string; questions?: string[]; replace?: boolean }
 
+export type Color = 'yellow' | 'green' | 'blue' | 'red' | 'ink'
+export type Stroke = { tool: 'pen' | 'pencil' | 'marker'; color: Color; size: number; points: [number, number, number][] }
+export type AiWhat = 'answer' | 'diagram' | 'picture'
+export type Mark = {
+  id: number
+  bookId: number
+  ord: number
+  kind: 'highlight' | 'visual' | 'ink'
+  start: number
+  end: number
+  quote: string
+  color: Color | 'ai'
+  body: string
+  title: string
+  by: 'me' | 'ai'
+  what: string
+  ask: string
+  replyTo: number | null
+  status: 'ready' | 'working' | 'failed'
+  error: string
+  hasImage: boolean
+  anchor: string
+  stroke: Stroke | null
+  at: number
+}
+export type SavedItem = { type: 'highlight' | 'note' | 'visual' | 'drawing'; section: string; mark: Mark; under: string; strokes: Stroke[] }
+
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response
   try {
@@ -145,7 +172,6 @@ export const api = {
   stats: (deckId: number | null) => call<Stats>(`/api/stats${deckId ? `?deck=${deckId}` : ''}`),
   today: () => call<Today>('/api/today'),
   anki: () => call<{ profiles: string[]; lastImport: string | null }>('/api/anki'),
-  tutor: () => call<{ mode: 'api' | 'claude-code' | 'none' }>('/api/tutor'),
   books: () => call<{ books: Book[] }>('/api/books'),
   openBook: (id: number) => call<{ deckId: number }>(`/api/books/${id}/open`, { method: 'POST' }),
   book: (id: number) => call<BookDetail>(`/api/books/${id}`),
@@ -160,6 +186,15 @@ export const api = {
   finishIdea: (id: number, cards: ProposedCard[]) => call<{ added: number }>(`/api/learn/ideas/${id}/finish`, body('POST', { cards })),
   skipIdea: (id: number) => call<{ ok: true }>(`/api/learn/ideas/${id}/skip`, { method: 'POST' }),
   suggest: (cardId: number, answer: string) => call<{ rating: 1 | 2 | 3 | 4; reason: string }>('/api/study/suggest', body('POST', { cardId, answer })),
+  marks: (bookId: number, ord: number) => call<{ marks: Mark[] }>(`/api/books/${bookId}/sections/${ord}/marks`),
+  addHighlight: (m: { bookId: number; ord: number; start: number; end: number; color: Color; body?: string }) => call<Mark>('/api/marks', body('POST', m)),
+  addInk: (m: { bookId: number; ord: number; anchor: string; stroke: Stroke }) => call<Mark>('/api/marks/ink', body('POST', m)),
+  askAi: (m: { bookId: number; ord: number; what: AiWhat; start: number; end: number; ask?: string; replyTo?: number }) => call<{ id: number }>('/api/marks/ai', body('POST', m)),
+  retryMark: (id: number) => call<{ id: number }>(`/api/marks/${id}/retry`, { method: 'POST' }),
+  updateMark: (id: number, patch: { color?: Color; body?: string }) => call<Mark>(`/api/marks/${id}`, body('PATCH', patch)),
+  deleteMark: (id: number) => call<{ ok: true }>(`/api/marks/${id}`, { method: 'DELETE' }),
+  saved: () => call<{ books: { id: number; title: string }[]; items: SavedItem[] }>('/api/saved'),
+  tutor: () => call<{ mode: 'api' | 'claude-code' | 'none'; pictures: boolean }>('/api/tutor'),
   orientFor: (deckId: number, bookId: number) => call<{ orientation: Orientation | null }>(`/api/orient?deck=${deckId}&book=${bookId}`),
   orient: (id: number) => call<Orientation>(`/api/orient/${id}`),
   orientStart: (input: OrientStart) => call<Orientation>('/api/orient', body('POST', input)),

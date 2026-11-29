@@ -2,6 +2,7 @@ import '@fontsource/ibm-plex-sans/400.css'
 import '@fontsource/ibm-plex-sans/500.css'
 import '@fontsource/ibm-plex-sans/600.css'
 import '@fontsource/literata/400.css'
+import '@fontsource/literata/600.css'
 import './styles.css'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -13,7 +14,9 @@ import { DeckOptions } from './pages/DeckOptions.tsx'
 import { Decks } from './pages/Decks.tsx'
 import { StatsPage } from './pages/Stats.tsx'
 import { Study } from './pages/Study.tsx'
-import { AddBook, BookPage, Library, Reader } from './pages/Library.tsx'
+import { AddBook, BookPage, Library } from './pages/Library.tsx'
+import { Reader } from './pages/Reader.tsx'
+import { Saved } from './pages/Saved.tsx'
 import { Learn } from './pages/Learn.tsx'
 import { Orient, StartBook } from './pages/Orient.tsx'
 import { NewDeck } from './pages/NewDeck.tsx'
@@ -36,6 +39,7 @@ createRoot(document.getElementById('root')!).render(
         <Route path="/library/add" element={<AddBook />} />
         <Route path="/library/:id" element={<BookPage />} />
         <Route path="/library/:id/read/:ord" element={<Reader />} />
+        <Route path="/saved" element={<Saved />} />
         <Route path="/decks/:id/options" element={<DeckOptions />} />
         <Route path="/study/:deckId" element={<Study />} />
         <Route path="/add" element={<Add />} />

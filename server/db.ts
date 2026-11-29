@@ -138,6 +138,30 @@ CREATE TABLE IF NOT EXISTS orient_rows (
   applied TEXT NOT NULL DEFAULT '',
   applied_at INTEGER
 );
+CREATE TABLE IF NOT EXISTS marks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+  section_ord INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  start INTEGER NOT NULL DEFAULT 0,
+  end INTEGER NOT NULL DEFAULT 0,
+  quote TEXT NOT NULL DEFAULT '',
+  color TEXT NOT NULL DEFAULT 'yellow',
+  body TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL DEFAULT '',
+  by TEXT NOT NULL DEFAULT 'me',
+  what TEXT NOT NULL DEFAULT '',
+  ask TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'ready',
+  error TEXT NOT NULL DEFAULT '',
+  file TEXT NOT NULL DEFAULT '',
+  anchor TEXT NOT NULL DEFAULT '',
+  stroke TEXT NOT NULL DEFAULT '',
+  scene TEXT NOT NULL DEFAULT '',
+  reply_to INTEGER,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_marks_section ON marks(book_id, section_ord);
 CREATE INDEX IF NOT EXISTS idx_orient_rows ON orient_rows(orientation_id, ord);
 CREATE INDEX IF NOT EXISTS idx_sections_book ON sections(book_id, ord);
 CREATE INDEX IF NOT EXISTS idx_ideas_deck ON ideas(deck_id, status);

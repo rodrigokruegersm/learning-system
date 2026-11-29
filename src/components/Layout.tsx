@@ -4,6 +4,7 @@ import { NavLink } from 'react-router-dom'
 const NAV: [string, string][] = [
   ['/', 'Today'],
   ['/library', 'Library'],
+  ['/saved', 'Saved'],
   ['/decks', 'Decks'],
   ['/add', 'Add'],
   ['/browse', 'Browse'],

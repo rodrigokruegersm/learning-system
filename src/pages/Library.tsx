@@ -254,33 +254,3 @@ export function BookPage() {
     </Layout>
   )
 }
-
-export function Reader() {
-  const { id, ord } = useParams()
-  const bookId = Number(id)
-  const n = Number(ord)
-  const [params] = useSearchParams()
-  const back = params.get('back')
-  const { data, error } = useLoad(() => api.section(bookId, n), [bookId, n])
-  const q = back ? `?back=${encodeURIComponent(back)}` : ''
-  return (
-    <Layout width="w-720">
-      <Problem message={error} />
-      {data && (
-        <>
-          <div className="stack gap-4">
-            <span className="label">
-              <Link to={back ?? `/library/${bookId}`}>{back ? 'Back to your session' : data.book.title}</Link>
-            </span>
-            <h2>{data.title}</h2>
-          </div>
-          <div className="reader">{data.text}</div>
-          <div className="between">
-            {n > 0 ? <Link className="btn quiet" to={`/library/${bookId}/read/${n - 1}${q}`}>Previous</Link> : <span />}
-            {n < data.last ? <Link className="btn secondary" to={`/library/${bookId}/read/${n + 1}${q}`}>Next</Link> : <span />}
-          </div>
-        </>
-      )}
-    </Layout>
-  )
-}

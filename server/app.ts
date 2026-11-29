@@ -15,9 +15,11 @@ import { dayStart, DAY_MS } from './time.ts'
 import { bookDeck, deckBooks, listBooks, parseBook, saveBook, setDeckBooks } from './books.ts'
 import { explain, finish, ideaView, learnState, lockGuess, nextIdea, skipIdea, suggestGrade, type ProposedCard } from './learn.ts'
 import { addRow, answerCases, chooseStart, commit, deleteRow, findOrientation, openRow, orientationView, restart, startOrientation, updateRow, type StartInput } from './orient.ts'
+import { addHighlight, addInk, askAi, deleteMark, failStale, getMark, retryJob, runJob, saved, sectionMarks, updateMark, type AiWhat } from './marks.ts'
+import { makeDraw, type Draw } from './draw.ts'
 import { makeTutor, TutorError, type Tutor } from './tutor.ts'
 
-export type AppConfig = { db: DB; mediaDir: string; distDir?: string; ankiBase?: string; tutor?: Tutor }
+export type AppConfig = { db: DB; mediaDir: string; distDir?: string; ankiBase?: string; tutor?: Tutor; draw?: Draw | null }
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -54,6 +56,8 @@ function id(raw: string | undefined): number {
 export function createApp(cfg: AppConfig) {
   const { db } = cfg
   const tutor = cfg.tutor ?? makeTutor()
+  const marks = { db, tutor, draw: cfg.draw === undefined ? makeDraw() : cfg.draw, dir: join(cfg.mediaDir, '..', 'visuals') }
+  failStale(db)
   const app = new Hono()
 
   app.onError((err, c) => {
@@ -223,7 +227,7 @@ export function createApp(cfg: AppConfig) {
   })
 
   // ---- library ----
-  app.get('/api/tutor', (c) => c.json({ mode: tutor.mode }))
+  app.get('/api/tutor', (c) => c.json({ mode: tutor.mode, pictures: !!marks.draw }))
 
   app.get('/api/books', (c) => c.json({ books: listBooks(db) }))
 
@@ -270,9 +274,42 @@ export function createApp(cfg: AppConfig) {
   })
 
   app.delete('/api/books/:id', (c) => {
-    db.prepare('DELETE FROM books WHERE id = ?').run(bookOrFail(id(c.req.param('id'))).id)
+    const book = bookOrFail(id(c.req.param('id')))
+    for (const m of db.prepare("SELECT id FROM marks WHERE book_id = ? AND file <> ''").all(book.id) as { id: number }[]) deleteMark(marks, m.id)
+    db.prepare('DELETE FROM books WHERE id = ?').run(book.id)
     return c.json({ ok: true })
   })
+
+  // ---- marks on the page ----
+  app.get('/api/books/:id/sections/:ord/marks', (c) => c.json({ marks: sectionMarks(db, bookOrFail(id(c.req.param('id'))).id, Number(c.req.param('ord'))) }))
+  app.post('/api/marks', async (c) => c.json(addHighlight(db, await c.req.json())))
+  app.post('/api/marks/ink', async (c) => c.json(addInk(db, await c.req.json())))
+  app.post('/api/marks/ai', async (c) => {
+    const job = askAi(marks, (await c.req.json()) as { bookId: number; ord: number; what: AiWhat; start: number; end: number; ask?: string; replyTo?: number })
+    void runJob(marks, job.id) // the page shows a placeholder and asks again until it is done
+    return c.json(job)
+  })
+  app.post('/api/marks/:id/retry', (c) => {
+    const markId = id(c.req.param('id'))
+    retryJob(db, markId)
+    void runJob(marks, markId)
+    return c.json({ id: markId })
+  })
+  app.patch('/api/marks/:id', async (c) => c.json(updateMark(db, id(c.req.param('id')), (await c.req.json()) as { color?: string; body?: string })))
+  app.delete('/api/marks/:id', (c) => {
+    deleteMark(marks, id(c.req.param('id')))
+    return c.json({ ok: true })
+  })
+  app.get('/api/marks/:id/image', (c) => {
+    const m = getMark(db, id(c.req.param('id')))
+    const res = m.file ? file(join(marks.dir, basename(m.file))) : null
+    if (!res) return c.notFound()
+    // A diagram is drawn by the tutor: opened on its own it may still not run or load anything.
+    res.headers.set('content-security-policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox")
+    res.headers.set('x-content-type-options', 'nosniff')
+    return res
+  })
+  app.get('/api/saved', (c) => c.json(saved(db)))
 
   // ---- learn ----
   app.post('/api/learn/:deckId/next', async (c) => c.json(await nextIdea(db, tutor, deckOrFail(id(c.req.param('deckId'))).id)))
