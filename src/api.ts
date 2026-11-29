@@ -97,7 +97,7 @@ export type Orientation = {
   id: number
   deck: { id: number; name: string }
   book: { id: number; title: string; author: string }
-  purpose: 'apply' | 'know'
+  purpose: 'apply' | 'change' | 'know'
   anchor: string
   audience: string
   due: string
@@ -111,7 +111,7 @@ export type Orientation = {
   surprise: { rowId: number; label: string; guess: string; passage: string; section: string } | null
   rows: OrientRow[]
 }
-export type OrientStart = { deckId: number; bookId: number; purpose: 'apply' | 'know'; anchor: string; audience?: string; due?: string; baseline?: string; questions?: string[] }
+export type OrientStart = { deckId: number; bookId: number; purpose: 'apply' | 'change' | 'know'; anchor: string; audience?: string; due?: string; baseline?: string; questions?: string[] }
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response

@@ -56,13 +56,13 @@ function Focus({ title, back, step, children }: { title: string; back: string; s
 }
 
 function Begin({ deckId, bookId, set, run, busy }: { deckId: number; bookId: number; set: Set; run: Run; busy: string | null }) {
-  const [purpose, setPurpose] = useState<'apply' | 'know' | null>(null)
+  const [purpose, setPurpose] = useState<'apply' | 'change' | 'know' | null>(null)
   const [anchor, setAnchor] = useState('')
   const [audience, setAudience] = useState('')
   const [due, setDue] = useState('')
   const [baseline, setBaseline] = useState('')
   const [questions, setQuestions] = useState(['', '', ''])
-  const ready = purpose === 'apply' ? anchor.trim().length >= 8 : questions.filter((q) => q.trim()).length >= 2
+  const ready = purpose === 'apply' ? anchor.trim().length >= 8 : purpose === 'change' ? anchor.trim().length >= 8 && baseline.trim().length >= 40 : questions.filter((q) => q.trim()).length >= 2
 
   return (
     <>
@@ -73,6 +73,13 @@ function Begin({ deckId, bookId, set, run, busy }: { deckId: number; bookId: num
           <div className="stack gap-4">
             <span className="strong">To use at work</span>
             <span className="muted">You have something to make or decide, and the book should change how you do it.</span>
+          </div>
+        </label>
+        <label className="choice">
+          <input type="radio" name="purpose" checked={purpose === 'change'} onChange={() => setPurpose('change')} />
+          <div className="stack gap-4">
+            <span className="strong">To change something in myself</span>
+            <span className="muted">How you think, decide or act. Habits, confidence, focus, health, relationships.</span>
           </div>
         </label>
         <label className="choice">
@@ -105,6 +112,24 @@ function Begin({ deckId, bookId, set, run, busy }: { deckId: number; bookId: num
             <textarea className="input" style={{ minHeight: 96 }} value={baseline} onChange={(e) => setBaseline(e.target.value)} placeholder="Paste it here. It is kept so you can compare later." />
           </label>
           <p className="small faint">Nothing to make right now? Pick a page you already run, or a competitor's, and plan to rewrite it within seven days.</p>
+        </>
+      )}
+
+      {purpose === 'change' && (
+        <>
+          <label className="field">
+            <span>What do you want to change?</span>
+            <input className="input" autoFocus value={anchor} onChange={(e) => setAnchor(e.target.value)} placeholder="Stop talking myself out of bigger goals" />
+          </label>
+          <label className="field">
+            <span>One recent moment when this got in your way. What happened, and what did you do?</span>
+            <textarea className="input" style={{ minHeight: 120 }} value={baseline} onChange={(e) => setBaseline(e.target.value)} placeholder="Last week I had the chance to … and I …" />
+          </label>
+          <label className="field">
+            <span>If the book worked, what would you be doing differently in a month?</span>
+            <input className="input" value={audience} onChange={(e) => setAudience(e.target.value)} placeholder="Optional" />
+          </label>
+          <p className="small faint">The questions you get next are built from this moment, so a real one beats a tidy one. Rough notes are fine.</p>
         </>
       )}
 
@@ -155,7 +180,7 @@ function Cases({ o, set, run, busy }: { o: Orientation; set: Set; run: Run; busy
   return (
     <>
       <span className="label">Before you open the book  ·  {i + 1} of {o.rows.length}</span>
-      {o.purpose === 'apply' && <p className="muted">{row.label}</p>}
+      {o.purpose !== 'know' && <p className="muted">{row.label}</p>}
       <p className="question">{row.prompt}</p>
       <textarea key={row.id} className="input" style={{ minHeight: 96 }} autoFocus placeholder="A sentence or two. “I do not know” is a fair answer." value={a.guess} onChange={(e) => patch({ guess: e.target.value })} aria-label="Your answer" />
       <div className="seg" role="group" aria-label="How sure are you?">
@@ -237,8 +262,8 @@ function Surprise({ o, set, run, busy }: { o: Orientation; set: Set; run: Run; b
         <p className="muted">The tutor found no single passage to set against your answers. The chapter you chose is the place to begin.</p>
       )}
       <label className="field">
-        <span>{o.purpose === 'apply' ? 'When will you use this? Name the moment and what you will try.' : 'Who will you explain this to, and when?'}</span>
-        <input className="input" value={text} onChange={(e) => setText(e.target.value)} placeholder={o.purpose === 'apply' ? 'When I redraft the page on Thursday, I will rewrite the first screen and compare.' : 'On Sunday I will tell Ana why he left so much unfinished.'} />
+        <span>{o.purpose === 'know' ? 'Who will you explain this to, and when?' : 'When will you use this? Name the moment and what you will try.'}</span>
+        <input className="input" value={text} onChange={(e) => setText(e.target.value)} placeholder={o.purpose === 'know' ? 'On Sunday I will tell … why …' : 'When … happens this week, I will …'} />
       </label>
       <div className="row gap-12">
         <button className="btn primary" disabled={!!busy} onClick={() => run('Saving', async () => set(await api.orientCommit(o.id, text)))}>
@@ -265,7 +290,7 @@ function Grid({ o, set, run, busy, problem, reload }: { o: Orientation; set: Set
   })
   const start = o.toc.find((t) => t.ord === o.startOrd)
   const rows = [...o.rows].sort((a, b) => Number(b.sureWrong) - Number(a.sureWrong))
-  const last = o.purpose === 'apply' ? 'What I changed' : 'Told it'
+  const last = o.purpose === 'know' ? 'Told it' : 'What I changed'
 
   return (
     <Layout width="w-1240">
@@ -273,7 +298,7 @@ function Grid({ o, set, run, busy, problem, reload }: { o: Orientation; set: Set
         <span className="label"><Link to={`/decks/${o.deck.id}`}>{o.deck.name}</Link></span>
         <h1>{o.book.title}</h1>
         <p className="muted">
-          {o.purpose === 'apply' ? 'For: ' : 'To explain: '}{o.anchor}
+          {o.purpose === 'apply' ? 'For: ' : o.purpose === 'change' ? 'To change: ' : 'To explain: '}{o.anchor}
           {o.due ? `  ·  due ${new Date(`${o.due}T12:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'long' })}` : ''}
         </p>
         {o.commitment && <p className="small faint">{o.commitment}</p>}
@@ -285,7 +310,7 @@ function Grid({ o, set, run, busy, problem, reload }: { o: Orientation; set: Set
       <Problem message={problem} />
       <div className="grid-table">
         <div className="grid-row head label">
-          <span>{o.purpose === 'apply' ? 'Decision' : 'Question'}</span>
+          <span>{o.purpose === 'know' ? 'Question' : 'Decision'}</span>
           <span>First answer</span>
           <span>The author</span>
           <span>My explanation, book closed</span>
@@ -314,7 +339,7 @@ function Grid({ o, set, run, busy, problem, reload }: { o: Orientation; set: Set
             <div className="cell">
               {editing === r.id ? (
                 <form className="stack gap-8" onSubmit={(e) => { e.preventDefault(); run('Saving', async () => { set(await api.orientUpdateRow(r.id, { applied })); setEditing(null) }) }}>
-                  <textarea className="input" autoFocus value={applied} onChange={(e) => setApplied(e.target.value)} placeholder={o.purpose === 'apply' ? 'What did you change in the real work?' : 'Who did you explain it to, and what did you say?'} />
+                  <textarea className="input" autoFocus value={applied} onChange={(e) => setApplied(e.target.value)} placeholder={o.purpose === 'apply' ? 'What did you change in the real work?' : o.purpose === 'change' ? 'What did you do differently, and what happened?' : 'Who did you explain it to, and what did you say?'} />
                   <div className="row">
                     <button className="btn primary" type="submit">Save</button>
                     <button className="btn quiet" type="button" onClick={() => setEditing(null)}>Cancel</button>
@@ -331,7 +356,7 @@ function Grid({ o, set, run, busy, problem, reload }: { o: Orientation; set: Set
         ))}
       </div>
       <form className="row" onSubmit={(e) => { e.preventDefault(); run('Adding', async () => { set(await api.orientAddRow(o.id, adding)); setAdding('') }) }}>
-        <input className="input" style={{ maxWidth: 560 }} value={adding} onChange={(e) => setAdding(e.target.value)} placeholder={o.purpose === 'apply' ? 'Add a decision the work needs' : 'Add a question the book raised'} aria-label="New row" />
+        <input className="input" style={{ maxWidth: 560 }} value={adding} onChange={(e) => setAdding(e.target.value)} placeholder={o.purpose === 'apply' ? 'Add a decision the work needs' : o.purpose === 'change' ? 'Add a choice you keep facing' : 'Add a question the book raised'} aria-label="New row" />
         <button className="btn secondary" type="submit" disabled={adding.trim().length < 4 || !!busy}>Add</button>
       </form>
       <div className="row" style={{ marginLeft: -10 }}>

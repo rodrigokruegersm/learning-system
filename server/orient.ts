@@ -5,7 +5,7 @@ import { DATA_RULE, Gap, GAP_SYSTEM, locate } from './learn.ts'
 import type { Tutor } from './tutor.ts'
 
 /** Why the book is being read: to use at work, or to know and be able to explain. */
-export type Purpose = 'apply' | 'know'
+export type Purpose = 'apply' | 'change' | 'know'
 type Step = 'cases' | 'map' | 'surprise' | 'done'
 
 const BOOK_CAP = 600_000
@@ -68,10 +68,12 @@ thesis_start and thesis_end: the first and last six to ten words of ONE sentence
 
 For every row also return:
 - section: the number of the section where the book best addresses it, or -1 if the book does not.
-- passage_start and passage_end: the first and last six to ten words of one continuous passage of about 60 to 180 words in that section where the author addresses it in their own words, copied character for character. Leave empty when section is -1.
+- passage_start and passage_end: the first and last six to ten words of one continuous passage of about 60 to 180 words in that section where the author addresses it in their own words, copied character for character. Leave empty when section is -1. Where several passages address it, choose the one a first-time reader can follow on its own: the plainest statement of the point, starting at the beginning of a thought, not one that leans on earlier pages or is mostly quotation.
 - rubric: two or three short criteria a correct explanation of the author's answer would meet, based only on that passage. They are fixed now and used later to grade the learner.
 
 The learner sees only the label and the prompt, never the rubric, and has not read the book. ${DATA_RULE}`
+
+const FACTS = `Use only what the learner told you about themselves. Never invent facts about them: no made-up goals, numbers, people, habits or events. Where they told you too little to set a case, ask the question plainly about their own experience ("Think of the last time ... What did you do?") and do not build a scenario.`
 
 const APPLY_SYSTEM = `You prepare the first ten minutes with a book for a learner who will use it on a real piece of work. You are given their piece of work and the whole book.
 
@@ -79,6 +81,21 @@ Write exactly five rows. Each is a decision their piece of work requires on whic
 - label: the decision as a short question about THEIR work, three to eight words, in plain words they would use themselves. It names the decision and gives away nothing about the author's view.
 - prompt: a short concrete case set in their own piece of work (their audience, their product) that forces that decision. Two or three sentences. Someone who has not read the book must be able to answer in a sentence or two. It must not reveal or hint at the author's answer, and must not use the book's special terms.
 Choose decisions that matter most to their piece of work, spread across the book and not all from one chapter. Fit the cases to the kind of book: for a how-to book, what to do; for a biography or history read for work, what the subject's way of working implies for a choice they face.
+
+${FACTS}
+
+Write labels and prompts in the language the learner wrote in.
+
+${SHARED}`
+
+const CHANGE_SYSTEM = `You prepare the first ten minutes with a book for a learner who reads it to change something in how they think or act. You are given what they want to change, a recent moment they described, what they hope will be different, and the whole book.
+
+Write exactly five rows. Each is a choice they face in the situation they described on which this book takes a clear position, and where what most people do differs from what the author advises.
+- label: the choice as a short question in the first person, three to eight words, in plain words they would use themselves. It gives away nothing about the author's view.
+- prompt: one or two sentences that put the choice to them inside the moment or the aim they described, quoting or closely following their own words. End with one direct question about what they do or would do. Someone who has not read the book must be able to answer in a sentence from their own experience. It must not reveal or hint at the author's answer, and must not use the book's special terms.
+Choose the choices that bear most on what they said they want to change, spread across the book and not all from one chapter. Order them from the most concrete to the most abstract.
+
+${FACTS}
 
 Write labels and prompts in the language the learner wrote in.
 
@@ -211,8 +228,10 @@ export type StartInput = { deckId: number; bookId: number; purpose: Purpose; anc
 export async function startOrientation(db: DB, tutor: Tutor, input: StartInput, now = Date.now()): Promise<OrientationView> {
   const anchor = input.anchor.trim()
   const questions = (input.questions ?? []).map((q) => q.trim()).filter(Boolean).slice(0, 7)
-  if (input.purpose !== 'apply' && input.purpose !== 'know') throw new Error('Choose what you are reading this book for.')
+  if (input.purpose !== 'apply' && input.purpose !== 'know' && input.purpose !== 'change') throw new Error('Choose what you are reading this book for.')
   if (input.purpose === 'apply' && anchor.length < 8) throw new Error('Say what you have to make, in a few words.')
+  if (input.purpose === 'change' && anchor.length < 8) throw new Error('Say what you want to change, in a few words.')
+  if (input.purpose === 'change' && (input.baseline?.trim().length ?? 0) < 40) throw new Error('Describe one recent moment in a few sentences. The questions are built from it.')
   if (input.purpose === 'know' && questions.length < 2) throw new Error('Write at least two questions you want answered.')
   const linked = db.prepare('SELECT 1 FROM deck_books WHERE deck_id = ? AND book_id = ?').get(input.deckId, input.bookId)
   if (!linked) throw new Error('That book is not linked to this deck.')
@@ -223,8 +242,10 @@ export async function startOrientation(db: DB, tutor: Tutor, input: StartInput, 
   const brief =
     input.purpose === 'apply'
       ? `<learner>\nPiece of work: ${anchor}\nFor whom: ${input.audience?.trim() || '(not said)'}\nDue: ${input.due?.trim() || '(not said)'}\nCurrent version:\n${input.baseline?.trim().slice(0, 6000) || '(none pasted)'}\n</learner>`
-      : `<learner>\nWants to be able to explain: ${anchor || book.title}\nQuestions:\n${questions.map((q, i) => `${i + 1}. ${q}`).join('\n')}\n</learner>`
-  const prep = await tutor.ask({ system: input.purpose === 'apply' ? APPLY_SYSTEM : KNOW_SYSTEM, schema: Prepared, prompt: `${head}\n\n${brief}\n\n${bookText(secs)}`, timeoutMs: LONG_CALL })
+      : input.purpose === 'change'
+        ? `<learner>\nWants to change: ${anchor}\nA recent moment, in their words:\n${input.baseline?.trim().slice(0, 6000)}\nWhat would be different if the book worked: ${input.audience?.trim() || '(not said)'}\n</learner>`
+        : `<learner>\nWants to be able to explain: ${anchor || book.title}\nQuestions:\n${questions.map((q, i) => `${i + 1}. ${q}`).join('\n')}\n</learner>`
+  const prep = await tutor.ask({ system: input.purpose === 'apply' ? APPLY_SYSTEM : input.purpose === 'change' ? CHANGE_SYSTEM : KNOW_SYSTEM, schema: Prepared, prompt: `${head}\n\n${brief}\n\n${bookText(secs)}`, timeoutMs: LONG_CALL })
   const made = input.purpose === 'know' ? questions.map((q, i) => ({ ...(prep.rows[i] ?? { section: -1, passage_start: '', passage_end: '', rubric: [] }), label: q, prompt: q })) : prep.rows.filter((r) => r.label.trim() && r.prompt.trim()).slice(0, 5)
   if (!made.length) throw new Error('The tutor could not prepare this book. Try again.')
   const thesis = span(secs, prep.thesis_section, prep.thesis_start, prep.thesis_end, 700)
@@ -241,7 +262,7 @@ export async function startOrientation(db: DB, tutor: Tutor, input: StartInput, 
       ins.run(id, i, r.label.trim().slice(0, 200), r.prompt.trim(), ord, passage, JSON.stringify(r.rubric.slice(0, 3)))
     })
     const deck = db.prepare('SELECT goal FROM decks WHERE id = ?').get(input.deckId) as { goal: string }
-    if (!deck.goal && input.purpose === 'apply') db.prepare('UPDATE decks SET goal = ? WHERE id = ?').run(anchor, input.deckId)
+    if (!deck.goal && input.purpose !== 'know') db.prepare('UPDATE decks SET goal = ? WHERE id = ?').run(anchor, input.deckId)
     return orientationView(db, id)
   })
 }
@@ -256,7 +277,7 @@ export async function answerCases(db: DB, tutor: Tutor, id: number, answers: { r
   const graded = await tutor.ask({
     system: GRADE_SYSTEM,
     schema: Graded,
-    prompt: `${o.purpose === 'apply' ? `Their piece of work: ${o.anchor}` : `They read to be able to explain: ${o.anchor}`}\n\n${rows
+    prompt: `${o.purpose === 'apply' ? `Their piece of work: ${o.anchor}` : o.purpose === 'change' ? `They want to change: ${o.anchor}` : `They read to be able to explain: ${o.anchor}`}\n\n${rows
       .map((r, i) => `Row ${i} (section ${r.section_ord})\nQuestion: ${r.prompt}\nRubric: ${(JSON.parse(r.rubric) as string[]).join('; ') || '(none)'}\n<passage>\n${r.passage || '(no passage)'}\n</passage>\n<learner sure="${given[i]?.sure ? 'yes' : 'no'}">\n${given[i]?.guess.trim() || '(left blank)'}\n</learner>`)
       .join('\n\n')}`,
   })
