@@ -1,0 +1,94 @@
+import { DatabaseSync } from 'node:sqlite'
+import { mkdirSync } from 'node:fs'
+import { dirname } from 'node:path'
+
+export type DB = DatabaseSync
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS decks (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  parent_id INTEGER REFERENCES decks(id) ON DELETE CASCADE,
+  origin TEXT,
+  options TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS notes (
+  id INTEGER PRIMARY KEY,
+  type TEXT NOT NULL,
+  fields TEXT NOT NULL,
+  source TEXT NOT NULL DEFAULT '',
+  tags TEXT NOT NULL DEFAULT '',
+  css TEXT,
+  anki_id INTEGER UNIQUE,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS cards (
+  id INTEGER PRIMARY KEY,
+  note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+  deck_id INTEGER NOT NULL REFERENCES decks(id) ON DELETE CASCADE,
+  ord INTEGER NOT NULL DEFAULT 0,
+  front TEXT NOT NULL,
+  back TEXT NOT NULL,
+  state INTEGER NOT NULL DEFAULT 0,
+  due INTEGER NOT NULL,
+  interval REAL NOT NULL DEFAULT 0,
+  reps INTEGER NOT NULL DEFAULT 0,
+  lapses INTEGER NOT NULL DEFAULT 0,
+  sched TEXT NOT NULL,
+  position INTEGER NOT NULL DEFAULT 0,
+  suspended INTEGER NOT NULL DEFAULT 0,
+  leech INTEGER NOT NULL DEFAULT 0,
+  buried_until INTEGER NOT NULL DEFAULT 0,
+  anki_id INTEGER UNIQUE,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS revlog (
+  id INTEGER PRIMARY KEY,
+  card_id INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+  rating INTEGER NOT NULL,
+  prev_state INTEGER NOT NULL,
+  prev TEXT,
+  review_at INTEGER NOT NULL,
+  duration_ms INTEGER NOT NULL DEFAULT 0,
+  new_interval REAL NOT NULL DEFAULT 0,
+  imported INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_cards_deck ON cards(deck_id);
+CREATE INDEX IF NOT EXISTS idx_cards_note ON cards(note_id);
+CREATE INDEX IF NOT EXISTS idx_cards_state_due ON cards(state, due);
+CREATE INDEX IF NOT EXISTS idx_revlog_time ON revlog(review_at);
+CREATE INDEX IF NOT EXISTS idx_revlog_card ON revlog(card_id);
+`
+
+export function openDb(path: string): DB {
+  if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true })
+  const db = new DatabaseSync(path)
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;')
+  db.exec(SCHEMA)
+  return db
+}
+
+/** Run fn inside a transaction; rolls back if it throws. */
+export function tx<T>(db: DB, fn: () => T): T {
+  db.exec('BEGIN')
+  try {
+    const out = fn()
+    db.exec('COMMIT')
+    return out
+  } catch (e) {
+    db.exec('ROLLBACK')
+    throw e
+  }
+}
+
+export function getMeta(db: DB, key: string): string | null {
+  const row = db.prepare('SELECT value FROM meta WHERE key = ?').get(key) as { value: string } | undefined
+  return row ? row.value : null
+}
+
+export function setMeta(db: DB, key: string, value: string) {
+  db.prepare('INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value)
+}
