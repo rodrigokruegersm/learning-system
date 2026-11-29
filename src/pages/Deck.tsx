@@ -87,7 +87,7 @@ export function Deck() {
                 <span className="strong">{b.title}</span>
                 {b.author && <span className="faint">{'   '}{b.author}</span>}
               </Link>
-              <span className="small faint">{b.at >= b.sections ? 'Finished' : `Part ${b.at + 1} of ${b.sections}`}</span>
+              <Link className="btn quiet" to={`/orient/${deck.id}/${b.id}`}>{b.oriented ? 'Open the grid' : b.orientationId ? 'Continue starting it' : 'Start this book'}</Link>
             </div>
           ))}
           <div className="row" style={{ marginLeft: -10 }}>

@@ -14,6 +14,7 @@ import { newSched, type Rating } from './scheduler.ts'
 import { dayStart, DAY_MS } from './time.ts'
 import { deckBooks, listBooks, parseBook, saveBook, setDeckBooks } from './books.ts'
 import { explain, finish, ideaView, learnState, lockGuess, nextIdea, skipIdea, suggestGrade, type ProposedCard } from './learn.ts'
+import { addRow, answerCases, chooseStart, commit, deleteRow, findOrientation, openRow, orientationView, restart, startOrientation, updateRow, type StartInput } from './orient.ts'
 import { makeTutor, TutorError, type Tutor } from './tutor.ts'
 
 export type AppConfig = { db: DB; mediaDir: string; distDir?: string; ankiBase?: string; tutor?: Tutor }
@@ -101,7 +102,11 @@ export function createApp(cfg: AppConfig) {
     const total = (db.prepare(`SELECT COUNT(*) AS n FROM cards WHERE deck_id IN (${ids.map(() => '?').join(',')})`).get(...ids) as { n: number }).n
     return c.json({
       deck: { id: deck.id, name: deck.name, fullName: fullName(db, deck.id), parentId: deck.parent_id, origin: deck.origin, subDecks: ids.length - 1, goal: deck.goal ?? '' },
-      books: deckBooks(db, deck.id).map((b) => ({ id: b.id, title: b.title, author: b.author, sections: b.sections, at: Math.min(b.cursor_ord, b.sections) })),
+      books: deckBooks(db, deck.id).map((b) => {
+        const oid = findOrientation(db, deck.id, b.id)
+        const step = oid ? (db.prepare('SELECT step FROM orientations WHERE id = ?').get(oid) as { step: string }).step : null
+        return { id: b.id, title: b.title, author: b.author, sections: b.sections, at: Math.min(b.cursor_ord, b.sections), orientationId: oid, oriented: step === 'done' }
+      }),
       learn: learnState(db, deck.id),
       counts: counts(db, deck.id),
       total,
@@ -280,6 +285,28 @@ export function createApp(cfg: AppConfig) {
     skipIdea(db, id(c.req.param('id')))
     return c.json({ ok: true })
   })
+
+  // ---- orientation: the first ten minutes with a book ----
+  app.get('/api/orient', (c) => {
+    const oid = findOrientation(db, id(c.req.query('deck')), id(c.req.query('book')))
+    return c.json({ orientation: oid ? orientationView(db, oid) : null })
+  })
+  app.post('/api/orient', async (c) => c.json(await startOrientation(db, tutor, (await c.req.json()) as StartInput)))
+  app.get('/api/orient/:id', (c) => c.json(orientationView(db, id(c.req.param('id')))))
+  app.delete('/api/orient/:id', (c) => {
+    restart(db, id(c.req.param('id')))
+    return c.json({ ok: true })
+  })
+  app.post('/api/orient/:id/answers', async (c) => {
+    const body = (await c.req.json()) as { answers?: { rowId: number; guess: string; sure: boolean }[] }
+    return c.json(await answerCases(db, tutor, id(c.req.param('id')), body.answers ?? []))
+  })
+  app.post('/api/orient/:id/start', async (c) => c.json(chooseStart(db, id(c.req.param('id')), Number(((await c.req.json()) as { ord: number }).ord))))
+  app.post('/api/orient/:id/commit', async (c) => c.json(commit(db, id(c.req.param('id')), ((await c.req.json()) as { commitment?: string }).commitment ?? '')))
+  app.post('/api/orient/:id/rows', async (c) => c.json(addRow(db, id(c.req.param('id')), ((await c.req.json()) as { label?: string }).label ?? '')))
+  app.patch('/api/orient/rows/:rowId', async (c) => c.json(updateRow(db, id(c.req.param('rowId')), (await c.req.json()) as { label?: string; applied?: string })))
+  app.delete('/api/orient/rows/:rowId', (c) => c.json(deleteRow(db, id(c.req.param('rowId')))))
+  app.post('/api/orient/rows/:rowId/open', async (c) => c.json(await openRow(db, tutor, id(c.req.param('rowId')))))
 
   // ---- Anki ----
   app.get('/api/anki', (c) => c.json({ profiles: findAnkiProfiles(cfg.ankiBase).map((p) => p.profile), lastImport: getMeta(db, 'anki_import') }))

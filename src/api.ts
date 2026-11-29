@@ -15,7 +15,7 @@ export type Options = {
 }
 export type DeckDetail = {
   deck: { id: number; name: string; fullName: string; parentId: number | null; origin: string | null; subDecks: number; goal: string }
-  books: { id: number; title: string; author: string; sections: number; at: number }[]
+  books: { id: number; title: string; author: string; sections: number; at: number; orientationId: number | null; oriented: boolean }[]
   learn: { openIdeaId: number | null; doneToday: number; hasMore: boolean; ideas: { id: number; title: string; book: string; doneAt: number; cards: number }[] }
   counts: Counts
   total: number
@@ -74,6 +74,45 @@ export type Idea = {
   feedback: Feedback | null
 }
 
+export type OrientRow = {
+  id: number
+  label: string
+  prompt: string
+  guess: string | null
+  sure: boolean
+  sectionOrd: number
+  section: string
+  inBook: boolean
+  passage: string
+  ideaId: number | null
+  ideaOpen: boolean
+  explanation: string
+  verdict: string | null
+  applied: string
+  appliedAt: number | null
+  color: 'green' | 'amber' | 'white'
+  sureWrong: boolean
+}
+export type Orientation = {
+  id: number
+  deck: { id: number; name: string }
+  book: { id: number; title: string; author: string }
+  purpose: 'apply' | 'know'
+  anchor: string
+  audience: string
+  due: string
+  kind: string
+  step: 'cases' | 'map' | 'surprise' | 'done'
+  commitment: string
+  toc: { ord: number; title: string }[]
+  thesis: { text: string; section: string } | null
+  suggest: { ord: number; reason: string } | null
+  startOrd: number
+  surprise: { rowId: number; label: string; guess: string; passage: string; section: string } | null
+  rows: OrientRow[]
+}
+export type OrientStart = { deckId: number; bookId: number; purpose: 'apply' | 'know'; anchor: string; audience?: string; due?: string; baseline?: string; questions?: string[] }
+
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response
   try {
@@ -119,5 +158,16 @@ export const api = {
   finishIdea: (id: number, cards: ProposedCard[]) => call<{ added: number }>(`/api/learn/ideas/${id}/finish`, body('POST', { cards })),
   skipIdea: (id: number) => call<{ ok: true }>(`/api/learn/ideas/${id}/skip`, { method: 'POST' }),
   suggest: (cardId: number, answer: string) => call<{ rating: 1 | 2 | 3 | 4; reason: string }>('/api/study/suggest', body('POST', { cardId, answer })),
+  orientFor: (deckId: number, bookId: number) => call<{ orientation: Orientation | null }>(`/api/orient?deck=${deckId}&book=${bookId}`),
+  orient: (id: number) => call<Orientation>(`/api/orient/${id}`),
+  orientStart: (input: OrientStart) => call<Orientation>('/api/orient', body('POST', input)),
+  orientAnswers: (id: number, answers: { rowId: number; guess: string; sure: boolean }[]) => call<Orientation>(`/api/orient/${id}/answers`, body('POST', { answers })),
+  orientChoose: (id: number, ord: number) => call<Orientation>(`/api/orient/${id}/start`, body('POST', { ord })),
+  orientCommit: (id: number, commitment: string) => call<Orientation>(`/api/orient/${id}/commit`, body('POST', { commitment })),
+  orientRestart: (id: number) => call<{ ok: true }>(`/api/orient/${id}`, { method: 'DELETE' }),
+  orientAddRow: (id: number, label: string) => call<Orientation>(`/api/orient/${id}/rows`, body('POST', { label })),
+  orientUpdateRow: (rowId: number, patch: { label?: string; applied?: string }) => call<Orientation>(`/api/orient/rows/${rowId}`, body('PATCH', patch)),
+  orientDeleteRow: (rowId: number) => call<Orientation>(`/api/orient/rows/${rowId}`, { method: 'DELETE' }),
+  orientOpenRow: (rowId: number) => call<{ ideaId: number; deckId: number }>(`/api/orient/rows/${rowId}/open`, { method: 'POST' }),
   importAnki: () => call<ImportSummary>('/api/anki/import', body('POST', {})),
 }

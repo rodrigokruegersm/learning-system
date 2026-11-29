@@ -100,6 +100,45 @@ CREATE TABLE IF NOT EXISTS ideas (
   created_at INTEGER NOT NULL,
   done_at INTEGER
 );
+CREATE TABLE IF NOT EXISTS orientations (
+  id INTEGER PRIMARY KEY,
+  deck_id INTEGER NOT NULL REFERENCES decks(id) ON DELETE CASCADE,
+  book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+  purpose TEXT NOT NULL,
+  anchor TEXT NOT NULL,
+  audience TEXT NOT NULL DEFAULT '',
+  due TEXT NOT NULL DEFAULT '',
+  baseline TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL DEFAULT '',
+  thesis TEXT NOT NULL DEFAULT '',
+  thesis_ord INTEGER NOT NULL DEFAULT -1,
+  suggest_ord INTEGER NOT NULL DEFAULT -1,
+  suggest_reason TEXT NOT NULL DEFAULT '',
+  start_ord INTEGER NOT NULL DEFAULT -1,
+  surprise_row INTEGER,
+  commitment TEXT NOT NULL DEFAULT '',
+  step TEXT NOT NULL DEFAULT 'cases',
+  created_at INTEGER NOT NULL,
+  done_at INTEGER,
+  UNIQUE (deck_id, book_id)
+);
+CREATE TABLE IF NOT EXISTS orient_rows (
+  id INTEGER PRIMARY KEY,
+  orientation_id INTEGER NOT NULL REFERENCES orientations(id) ON DELETE CASCADE,
+  ord INTEGER NOT NULL,
+  label TEXT NOT NULL,
+  prompt TEXT NOT NULL,
+  section_ord INTEGER NOT NULL DEFAULT -1,
+  passage TEXT NOT NULL DEFAULT '',
+  rubric TEXT NOT NULL DEFAULT '[]',
+  guess TEXT,
+  sure INTEGER NOT NULL DEFAULT 0,
+  state TEXT NOT NULL DEFAULT '',
+  idea_id INTEGER REFERENCES ideas(id) ON DELETE SET NULL,
+  applied TEXT NOT NULL DEFAULT '',
+  applied_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_orient_rows ON orient_rows(orientation_id, ord);
 CREATE INDEX IF NOT EXISTS idx_sections_book ON sections(book_id, ord);
 CREATE INDEX IF NOT EXISTS idx_ideas_deck ON ideas(deck_id, status);
 CREATE INDEX IF NOT EXISTS idx_cards_deck ON cards(deck_id);
@@ -114,6 +153,8 @@ export function openDb(path: string): DB {
   const db = new DatabaseSync(path)
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;')
   db.exec(SCHEMA)
+  const ideaCols = db.prepare('PRAGMA table_info(ideas)').all() as { name: string }[]
+  if (!ideaCols.some((c) => c.name === 'purpose')) db.exec("ALTER TABLE ideas ADD COLUMN purpose TEXT NOT NULL DEFAULT 'apply'")
   const deckCols = db.prepare('PRAGMA table_info(decks)').all() as { name: string }[]
   if (!deckCols.some((c) => c.name === 'goal')) db.exec("ALTER TABLE decks ADD COLUMN goal TEXT NOT NULL DEFAULT ''")
   return db

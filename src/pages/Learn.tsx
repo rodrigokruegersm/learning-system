@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, type Idea, type ProposedCard } from '../api.ts'
 import { Problem, useTheme } from '../components/Layout.tsx'
 
@@ -17,6 +17,9 @@ export function Learn() {
   useTheme()
   const deckId = Number(useParams().deckId)
   const nav = useNavigate()
+  const [params] = useSearchParams()
+  const ideaId = Number(params.get('idea')) || null
+  const back = params.get('back') ?? `/decks/${deckId}`
   const [idea, setIdea] = useState<Idea | null>(null)
   const [deckName, setDeckName] = useState('')
   const [problem, setProblem] = useState<string | null>(null)
@@ -50,7 +53,7 @@ export function Learn() {
 
   const start = () =>
     run('Finding the next idea in your books…', async () => {
-      const i = await api.learnNext(deckId)
+      const i = ideaId ? await api.idea(ideaId) : await api.learnNext(deckId)
       take(i)
       setClosed(!!i.explanation)
     })
@@ -75,7 +78,7 @@ export function Learn() {
   return (
     <div className="focus">
       <div className="focus-bar">
-        <Link to={`/decks/${deckId}`}>{deckName || idea?.deckName || ' '}</Link>
+        <Link to={back}>{deckName || idea?.deckName || ' '}</Link>
         {stage > 0 && done === null && <span>New idea  ·  {stage} of 3</span>}
       </div>
 
@@ -97,7 +100,7 @@ export function Learn() {
           <h1>{done ? `${done} ${done === 1 ? 'card' : 'cards'} added.` : 'Idea closed.'}</h1>
           <p className="muted">{done ? `They are in ${idea.deckName} as new cards, so review will bring them back at the right moments.` : 'No cards were added for it.'}</p>
           <div className="row">
-            <Link className="btn primary" to={`/decks/${deckId}`}>Done</Link>
+            <Link className="btn primary" to={back}>Done</Link>
             {done > 0 && <button className="btn secondary" onClick={() => nav(`/study/${deckId}`)}>Review now</button>}
           </div>
         </div>
@@ -126,11 +129,11 @@ export function Learn() {
             <div className="row">
               <button className="btn primary" onClick={() => setClosed(true)}>Close the book</button>
               {idea.source.bookId !== null && (
-                <Link className="btn quiet" to={`/library/${idea.source.bookId}/read/${idea.source.sectionOrd}?back=${encodeURIComponent(`/learn/${deckId}`)}`}>
+                <Link className="btn quiet" to={`/library/${idea.source.bookId}/read/${idea.source.sectionOrd}?back=${encodeURIComponent(`/learn/${deckId}${ideaId ? `?idea=${ideaId}&back=${encodeURIComponent(back)}` : ''}`)}`}>
                   Read the whole chapter
                 </Link>
               )}
-              <button className="btn quiet" disabled={!!busy} onClick={() => run('Skipping…', async () => { await api.skipIdea(idea.id); nav(`/decks/${deckId}`) })}>
+              <button className="btn quiet" disabled={!!busy} onClick={() => run('Skipping…', async () => { await api.skipIdea(idea.id); nav(back) })}>
                 I already know this
               </button>
             </div>

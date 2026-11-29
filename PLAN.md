@@ -130,6 +130,8 @@ A web app that runs on your Mac and opens in the browser. Nothing is hosted.
 
 **Phase 1b. Learn.** Done. Library with EPUB, PDF and text files (store-locked files are refused, never unlocked), decks with a goal and linked books, the predict, read, explain flow that produces cards, and a tutor-suggested grade when you type an answer in review. Not yet: the eight-question check of what you already know when a deck is created.
 
+**Phase 1c. Starting a book.** Done as a first version, following a five-model roundtable (GPT, Grok, Gemini, DeepSeek, Kimi). Two purposes: to use at work, or to know. You name the work or write your questions, answer cold with Guess or Sure, then see only the author's contents and thesis sentence, pick a first chapter, read one passage and commit. It leaves a grid per book: one row per decision or question, filled with your first answer, the author's passage, your closed-book explanation and what you changed or told. No AI summary is ever shown. Not yet: a timeline for biographies and histories, picture cards, the chapter reading mode.
+
 **Phase 2. Paper and audio.** Phone photos to the Mac, on-device reading with the correction view, audiobook transcription with timestamps, spoken answers.
 
 **Phase 3. Several books.** Merging ideas across books, drills on where books disagree, the weekly deep read, the decision journal.

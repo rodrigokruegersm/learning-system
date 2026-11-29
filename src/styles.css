@@ -186,3 +186,17 @@ div.kv.wide:hover > :first-child { text-decoration: none; }
 .drop { border: 1px dashed var(--line-strong); border-radius: 8px; padding: 28px 20px; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
 .drop.over { border-color: var(--ink-1); background: var(--sunk); }
 .col-m { width: 200px; flex: none; }
+
+/* the grid a book leaves behind */
+:root { --amber: #8a5a00; --amber-bg: #fdf3dc; }
+:root[data-theme='dark'] { --amber: #f0c060; --amber-bg: #33280f; }
+.grid-table { display: flex; flex-direction: column; border-top: 1px solid var(--line); overflow-x: auto; }
+.grid-row { display: grid; grid-template-columns: 240px repeat(4, minmax(170px, 1fr)); gap: 24px; padding: 20px 0 20px 14px; border-bottom: 1px solid var(--line); border-left: 3px solid transparent; align-items: start; }
+.grid-row.head { padding-top: 12px; padding-bottom: 10px; }
+.grid-row.flag { border-left-color: var(--learn); }
+.grid-row .cell { display: flex; flex-direction: column; gap: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.tag.state-white { background: var(--sunk); color: var(--ink-2); }
+.tag.state-amber { background: var(--amber-bg); color: var(--amber); }
+.tag.state-green { background: var(--due-bg); color: var(--due); }
+.serif { font-family: 'Literata', Georgia, serif; }
+.clamp { display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden; }

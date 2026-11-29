@@ -23,6 +23,7 @@ Then open http://localhost:4318. Only this computer can reach it.
 - **Stats**: today, reviews due over the next 21 days, days studied, card counts, answers.
 - **Options** per deck: daily limits, learning steps, leeches, desired retention.
 - **Library**: add an EPUB, PDF or text file you own. Store-locked files are refused, not unlocked.
+- **Starting a book**: say what the book is for (to use at work, or to know), answer a few questions cold, then see the author's contents and pick where to begin. Each book leaves a grid of your questions that fills with your own words as you read.
 - **Learn**: give a deck a goal and link books. One idea at a time: guess, read the author's passage, explain it with the book closed, then keep the cards you want.
 
 The tutor uses Claude through the Claude Code login on this Mac. To use the API instead, start the app with `ANTHROPIC_API_KEY` set. Book text stays in `data/`; a few pages at a time and what you write go to the tutor.

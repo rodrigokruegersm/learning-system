@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { z } from 'zod'
 
 /** One question to the model, answered in a fixed shape. */
-export type Ask = <S extends z.ZodType>(req: { system: string; prompt: string; schema: S }) => Promise<z.infer<S>>
+export type Ask = <S extends z.ZodType>(req: { system: string; prompt: string; schema: S; timeoutMs?: number }) => Promise<z.infer<S>>
 export type Tutor = { mode: 'api' | 'claude-code' | 'none'; ask: Ask }
 
 const MODEL = 'claude-opus-5-5'
@@ -16,7 +16,7 @@ export class TutorError extends Error {}
 
 function viaApi(): Ask {
   const client = new Anthropic()
-  return async ({ system, prompt, schema }) => {
+  return async ({ system, prompt, schema, timeoutMs }) => {
     try {
       const res = await client.beta.messages.parse({
         model: MODEL,
@@ -26,7 +26,7 @@ function viaApi(): Ask {
         output_config: { effort: 'medium', format: zodOutputFormat(schema) },
         system,
         messages: [{ role: 'user', content: prompt }],
-      })
+      }, timeoutMs ? { timeout: timeoutMs } : undefined)
       if (res.stop_reason === 'refusal') throw new TutorError('The tutor declined that request.')
       if (res.parsed_output == null) throw new TutorError('The tutor gave an answer the app could not read. Try again.')
       return res.parsed_output as z.infer<typeof schema>
@@ -51,14 +51,14 @@ function findClaude(): string | null {
 function viaClaudeCode(bin: string): Ask {
   const cwd = join(tmpdir(), 'learning-system-tutor')
   mkdirSync(cwd, { recursive: true })
-  return ({ system, prompt, schema }) =>
+  return ({ system, prompt, schema, timeoutMs }) =>
     new Promise((resolve, reject) => {
       const { $schema: _draft, ...jsonSchema } = z.toJSONSchema(schema) as Record<string, unknown>
       const args = ['-p', '--model', MODEL, '--output-format', 'json', '--system-prompt', system, '--tools', '', '--setting-sources', '', '--json-schema', JSON.stringify(jsonSchema)]
       const child = spawn(bin, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'] })
       let out = ''
       let err = ''
-      const timer = setTimeout(() => child.kill(), 180_000)
+      const timer = setTimeout(() => child.kill(), timeoutMs ?? 180_000)
       child.stdout.on('data', (d) => (out += d))
       child.stderr.on('data', (d) => (err += d))
       child.on('error', () => {

@@ -186,6 +186,20 @@ export function BookPage() {
       <p className="small faint">
         {FORMAT[data.format] ?? data.format}. {data.sections.length} {data.sections.length === 1 ? 'part' : 'parts'}, about {words.toLocaleString()} words.
       </p>
+      <div className="row">
+        <button
+          className="btn primary"
+          onClick={() =>
+            run(async () => {
+              // A book is started inside a deck. One is made for it if it has none.
+              const deckId = data.decks[0]?.id ?? (await api.createDeck(data.title, null, { bookIds: [id] })).id
+              nav(`/orient/${deckId}/${id}`)
+            }, () => undefined)
+          }
+        >
+          {data.decks.length ? 'Start or open this book' : 'Start this book'}
+        </button>
+      </div>
       <div className="stack gap-12">
         <h2>Decks</h2>
         {data.decks.length === 0 && <p className="muted">Not linked to a deck yet. Link it, and the deck can teach you from it.</p>}
