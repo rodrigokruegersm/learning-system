@@ -36,6 +36,7 @@ export type StudyCard = {
   leech: boolean
   intervals: Record<1 | 2 | 3 | 4, string>
   kind: 'new' | 'learn' | 'review'
+  origin: { bookId: number | null; ord: number; start: number; passage: string; explanation: string } | null
 }
 export type Next = { card: StudyCard | null; counts: Counts; nextLearnAt: number | null }
 export type BrowseRow = { id: number; noteId: number; question: string; deck: string; state: 'New' | 'Learning' | 'Review' | 'Suspended' | 'Buried'; due: number | null; interval: number; lapses: number; leech: boolean }
@@ -54,7 +55,7 @@ export type Note = { id: number; type: string; fields: Record<string, string>; s
 export type ImportSummary = { decks: number; notes: number; cards: number; alreadyHad: number; media: number; reviews: number }
 
 export type Book = { id: number; title: string; author: string; format: string; words: number; sections: number; stage: 'new' | 'starting' | 'reading'; decks: { id: number; name: string }[] }
-export type BookDetail = { id: number; title: string; author: string; format: string; chars: number; sections: { ord: number; title: string; chars: number }[]; decks: { id: number; name: string }[] }
+export type BookDetail = { id: number; title: string; author: string; format: string; chars: number; sections: { ord: number; title: string; chars: number }[]; decks: { id: number; name: string }[]; recalls: { ord: number; explained: boolean; cards: number }[] }
 export type SectionText = { book: { id: number; title: string; author: string }; ord: number; title: string; text: string; last: number }
 export type ProposedCard = { type: 'basic' | 'cloze' | 'case'; front: string; back: string }
 export type Feedback = { criteria: { criterion: string; met: boolean; note: string }[]; limits_note: string; verdict: 'not_yet' | 'partly' | 'solid'; cards: ProposedCard[] }
@@ -138,7 +139,13 @@ export type Mark = {
   anchor: string
   stroke: Stroke | null
   at: number
+  cards: number
 }
+export type CardKind = 'idea' | 'situation' | 'exact' | 'image'
+export type Proposal = { kind: CardKind; front: string; back: string; markId?: number; start: number; end: number; passage: string }
+export type Point = { point: string; met: boolean; hint: string; start?: number; end?: number; passage?: string }
+export type CheckResult = { id: number; verdict: 'solid' | 'partly' | 'not_yet'; points: Point[]; proposals: Proposal[]; cards: number; cap: number }
+export type FinishInfo = { book: { id: number; title: string }; title: string; purpose: string; kept: { id: number; kind: string; start: number; end: number; quote: string; body: string; title: string; image: number | null; cards: number }[]; cards: number; cap: number; last: { verdict: string; at: number | null } | null; next: number | null }
 export type SavedItem = { type: 'highlight' | 'note' | 'visual' | 'drawing'; section: string; mark: Mark; under: string; strokes: Stroke[] }
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
@@ -193,6 +200,11 @@ export const api = {
   retryMark: (id: number) => call<{ id: number }>(`/api/marks/${id}/retry`, { method: 'POST' }),
   updateMark: (id: number, patch: { color?: Color; body?: string }) => call<Mark>(`/api/marks/${id}`, body('PATCH', patch)),
   deleteMark: (id: number) => call<{ ok: true }>(`/api/marks/${id}`, { method: 'DELETE' }),
+  recallCheck: (m: { bookId: number; ord: number; kind: 'passage' | 'chapter'; start?: number; end?: number; text: string; id?: number }) => call<CheckResult>('/api/recall/check', body('POST', m)),
+  recallPropose: (id: number, picks: { start: number; end: number }[]) => call<{ groups: { start: number; end: number; passage: string; options: Proposal[] }[] }>(`/api/recall/${id}/propose`, body('POST', { picks })),
+  recallAdd: (id: number, cards: Proposal[]) => call<{ added: number; cards: number; cap: number; deck: { id: number; name: string } }>(`/api/recall/${id}/cards`, body('POST', { cards })),
+  recallDone: (id: number) => call<{ ok: true }>(`/api/recall/${id}/done`, { method: 'POST' }),
+  finishInfo: (bookId: number, ord: number) => call<FinishInfo>(`/api/books/${bookId}/sections/${ord}/finish`),
   saved: () => call<{ books: { id: number; title: string }[]; items: SavedItem[] }>('/api/saved'),
   tutor: () => call<{ mode: 'api' | 'claude-code' | 'none'; pictures: boolean }>('/api/tutor'),
   orientFor: (deckId: number, bookId: number) => call<{ orientation: Orientation | null }>(`/api/orient?deck=${deckId}&book=${bookId}`),

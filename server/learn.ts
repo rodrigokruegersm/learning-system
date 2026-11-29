@@ -95,7 +95,7 @@ rating: 1 (Again) when the answer is wrong or misses the core; 2 (Hard) when it 
 reason: one sentence of at most 20 words naming what matched or what was missing, in the learner's language. ${DATA_RULE}`
 
 /** Lower-cased text with whitespace, quotes and dashes flattened, plus a map back to the original positions. */
-function normalize(s: string): { text: string; map: number[] } {
+export function normalize(s: string): { text: string; map: number[] } {
   let text = ''
   const map: number[] = []
   let space = true

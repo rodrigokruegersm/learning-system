@@ -61,7 +61,13 @@ function cleanStroke(s: unknown): Stroke {
   return { tool: r.tool === 'pencil' || r.tool === 'marker' ? r.tool : 'pen', color: color(r.color), size: Math.min(40, Math.max(1, Number(r.size) || 4)), points }
 }
 
-export function markView(m: MarkRow) {
+/** How many review cards came from the words this mark covers. By place, so it survives undo and recolouring. */
+function cardsOn(db: DB, m: MarkRow): number {
+  if (m.kind === 'ink') return 0
+  return (db.prepare('SELECT COUNT(*) AS n FROM note_sources WHERE book_id = ? AND section_ord = ? AND start < ? AND end > ?').get(m.book_id, m.section_ord, m.end, m.start) as { n: number }).n
+}
+
+export function markView(m: MarkRow, cards = 0) {
   return {
     id: m.id,
     bookId: m.book_id,
@@ -83,11 +89,12 @@ export function markView(m: MarkRow) {
     anchor: m.anchor,
     stroke: m.stroke ? (JSON.parse(m.stroke) as Stroke) : null,
     at: m.created_at,
+    cards,
   }
 }
 
 export function sectionMarks(db: DB, bookId: number, ord: number) {
-  return (db.prepare('SELECT * FROM marks WHERE book_id = ? AND section_ord = ? ORDER BY id').all(bookId, ord) as MarkRow[]).map(markView)
+  return (db.prepare('SELECT * FROM marks WHERE book_id = ? AND section_ord = ? ORDER BY id').all(bookId, ord) as MarkRow[]).map((m) => markView(m, cardsOn(db, m)))
 }
 
 type New = Partial<Pick<MarkRow, 'start' | 'end' | 'quote' | 'color' | 'body' | 'title' | 'by' | 'what' | 'ask' | 'status' | 'anchor' | 'stroke'>> & Pick<MarkRow, 'book_id' | 'section_ord' | 'kind'>
@@ -126,7 +133,8 @@ export function updateMark(db: DB, id: number, patch: { color?: string; body?: s
   const body = patch.body === undefined ? m.body : patch.body.trim().slice(0, 4000)
   const by = m.kind === 'highlight' && body !== m.body ? 'me' : m.by
   db.prepare('UPDATE marks SET color = ?, body = ?, by = ? WHERE id = ?').run(patch.color === undefined ? m.color : color(patch.color), body, by, id)
-  return markView(getMark(db, id))
+  const after = getMark(db, id)
+  return markView(after, cardsOn(db, after))
 }
 
 export function deleteMark({ db, dir }: Pick<Ctx, 'db' | 'dir'>, id: number) {
@@ -281,7 +289,7 @@ export function saved(db: DB) {
     if (m.kind === 'ink') {
       const key = `${m.book_id}:${m.section_ord}:${m.anchor}`
       ink.set(key, [...(ink.get(key) ?? []), m])
-    } else items.push({ type: m.kind === 'visual' ? 'visual' : m.body ? 'note' : 'highlight', section: sec(m).title, sort: m.start, mark: markView(m), under: '', strokes: [] })
+    } else items.push({ type: m.kind === 'visual' ? 'visual' : m.body ? 'note' : 'highlight', section: sec(m).title, sort: m.start, mark: markView(m, cardsOn(db, m)), under: '', strokes: [] })
   }
   for (const group of ink.values()) {
     const [m] = group

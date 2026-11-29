@@ -5,6 +5,7 @@ import { Dock, type Setup, type Tool } from '../components/Dock.tsx'
 import { Layout, Problem } from '../components/Layout.tsx'
 import { Composer, type Cite } from '../components/Composer.tsx'
 import { MarkPopover, type Picked } from '../components/MarkPopover.tsx'
+import { Remember, type Passage } from '../components/Recall.tsx'
 import { useKeys, useLoad } from '../hooks.ts'
 import { Ink, PAGE, strokePath } from '../ink.tsx'
 import { isHeading, paragraphs, type Para } from '../paragraphs.ts'
@@ -30,7 +31,11 @@ function ReaderPage({ bookId, ord }: { bookId: number; ord: number }) {
             </span>
             <h2>{data.title}</h2>
           </div>
-          <Page bookId={bookId} ord={ord} text={data.text} jump={Number(params.get('mark')) || null} />
+          <Page bookId={bookId} ord={ord} text={data.text} jump={Number(params.get('mark')) || null} at={params.has('at') ? Number(params.get('at')) : null} />
+          <div className="row gap-12" style={{ paddingTop: 8 }}>
+            <Link className="btn primary" to={`/library/${bookId}/finish/${ord}`}>Finish this chapter</Link>
+            <span className="small faint">Shut the book, explain it, choose what to keep.</span>
+          </div>
           <div className="between" style={{ paddingBottom: 88 }}>
             {ord > 0 ? <Link className="btn quiet" to={`/library/${bookId}/read/${ord - 1}${q}`}>Previous</Link> : <span />}
             {ord < data.last ? <Link className="btn secondary" to={`/library/${bookId}/read/${ord + 1}${q}`}>Next</Link> : <span />}
@@ -105,13 +110,14 @@ function useWide() {
 type Step = { kind: 'add' | 'del'; ref: { mark: Mark } }
 let temp = -1
 
-function Page({ bookId, ord, text, jump }: { bookId: number; ord: number; text: string; jump: number | null }) {
+function Page({ bookId, ord, text, jump, at: from }: { bookId: number; ord: number; text: string; jump: number | null; at: number | null }) {
   const [marks, setMarks] = useState<Mark[]>([])
   const [loaded, setLoaded] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const [picked, setPicked] = useState<Picked | null>(null)
   const [cite, setCite] = useState<Cite | null>(null)
   const [view, setView] = useState<Mark | null>(null)
+  const [recall, setRecall] = useState<Passage | null>(null)
   const [pictures, setPictures] = useState(false)
   const [done, setDone] = useState<Step[]>([])
   const [undone, setUndone] = useState<Step[]>([])
@@ -178,7 +184,7 @@ function Page({ bookId, ord, text, jump }: { bookId: number; ord: number; text: 
   }
   const log = (s: Step) => { setDone((d) => [...d, s]); setUndone([]) }
   const add = (m: Pick<Mark, 'kind'> & Partial<Mark>) => {
-    const step: Step = { kind: 'add', ref: { mark: { id: 0, bookId, ord, start: 0, end: 0, quote: '', color: 'yellow', body: '', title: '', by: 'me', what: '', ask: '', replyTo: null, status: 'ready', error: '', hasImage: false, anchor: '', stroke: null, at: Date.now(), ...m } } }
+    const step: Step = { kind: 'add', ref: { mark: { id: 0, bookId, ord, start: 0, end: 0, quote: '', color: 'yellow', body: '', title: '', by: 'me', what: '', ask: '', replyTo: null, status: 'ready', error: '', hasImage: false, anchor: '', stroke: null, at: Date.now(), cards: 0, ...m } } }
     refs.current.push(step.ref)
     put(step)
     log(step)
@@ -339,6 +345,7 @@ function Page({ bookId, ord, text, jump }: { bookId: number; ord: number; text: 
   }
 
   useKeys((e, typing) => {
+    if (document.querySelector('dialog[open]')) return
     if (e.key === 'Escape') { shut(); setCite(null); setTool('read'); return }
     if (typing) return
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
@@ -362,7 +369,7 @@ function Page({ bookId, ord, text, jump }: { bookId: number; ord: number; text: 
     }
     return { lights, ink }
   }, [marks, paras])
-  const notes = useMemo(() => marks.filter((m) => m.id > 0 && (m.kind === 'visual' || (m.kind === 'highlight' && (m.body || m.status !== 'ready')))).sort((a, b) => a.start - b.start), [marks])
+  const notes = useMemo(() => marks.filter((m) => m.id > 0 && (m.kind === 'visual' || (m.kind === 'highlight' && (m.body || m.cards > 0 || m.status !== 'ready')))).sort((a, b) => a.start - b.start), [marks])
   const lastPara = (m: Mark) => paras.findIndex((p) => m.end <= p.start + p.text.length)
 
   // Margin notes stand level with their passage and make room for each other.
@@ -397,6 +404,18 @@ function Page({ bookId, ord, text, jump }: { bookId: number; ord: number; text: 
     const t = setTimeout(() => el.classList.remove('flash'), 2400)
     return () => clearTimeout(t)
   }, [loaded, jump])
+
+  // Arriving from a review card: go to the words it came from.
+  useEffect(() => {
+    if (from === null) return
+    const i = paras.findIndex((p) => p.start + p.text.length > from)
+    const el = sheet.current?.querySelector(`[data-anchor="p:${i}"]`)
+    if (!el) return
+    el.scrollIntoView({ block: 'center' })
+    el.classList.add('flash')
+    const t = setTimeout(() => el.classList.remove('flash'), 2400)
+    return () => clearTimeout(t)
+  }, [from, paras])
 
   const removed = (m: Mark) => queue(async () => { await api.deleteMark(m.id); await pull() })
   const aside = (m: Mark) => <Aside key={m.id} m={m} open={() => (m.kind === 'visual' ? setView(m) : openMark(m))} onRetry={() => queue(async () => { await api.retryMark(m.id); await pull() })} onRemove={() => removed(m)} onSize={settle} />
@@ -462,6 +481,7 @@ function Page({ bookId, ord, text, jump }: { bookId: number; ord: number; text: 
                 shut()
               }}
               onAsk={(what) => { const m = picked.mark?.by === 'ai' ? picked.mark : null; setCite({ start: picked.start, end: picked.end, quote: picked.quote, what, ...(m ? { replyTo: m.id, earlier: m.ask || m.body } : {}) }); shut() }}
+              onRemember={() => { setRecall({ bookId, ord, start: picked.start, end: picked.end, quote: picked.quote }); shut() }}
               onRemove={() => { if (picked.mark?.by === 'ai') removed(picked.mark); else if (picked.mark) remove(picked.mark); shut() }}
             />
           )}
@@ -469,7 +489,8 @@ function Page({ bookId, ord, text, jump }: { bookId: number; ord: number; text: 
         {wide && <div className="margin" ref={margin}>{notes.map(aside)}</div>}
       </div>
 
-      {view && <Viewer m={view} close={() => setView(null)} onRemove={() => { removed(view); setView(null) }} onAsk={() => { setCite({ start: view.start, end: view.end, quote: view.quote, what: view.what as AiWhat, replyTo: view.id, earlier: view.title }); setView(null) }} />}
+      {recall && <Remember at={recall} pictures={pictures} close={() => setRecall(null)} changed={() => queue(pull)} />}
+      {view && <Viewer m={view} onRemember={() => { setRecall({ bookId, ord, start: view.start, end: view.end, quote: view.quote }); setView(null) }} close={() => setView(null)} onRemove={() => { removed(view); setView(null) }} onAsk={() => { setCite({ start: view.start, end: view.end, quote: view.quote, what: view.what as AiWhat, replyTo: view.id, earlier: view.title }); setView(null) }} />}
       <div className="dock-wrap">
         {cite && <Composer key={`${cite.start}:${cite.replyTo}:${cite.what}`} cite={cite} pictures={pictures} onSend={ask} close={() => setCite(null)} />}
         <Dock tool={tool} setTool={(t) => { setTool(t); shut() }} setup={setup} setSetup={setSetup} undo={undo} redo={redo} canUndo={done.length > 0} canRedo={undone.length > 0} />
@@ -494,7 +515,7 @@ function Aside({ m, open, onRetry, onRemove, onSize }: { m: Mark; open: () => vo
   const kind = m.what === 'picture' ? 'image' : m.what === 'diagram' ? 'diagram' : 'answer'
   return (
     <div className={`note n-${m.color}`} data-note={m.id}>
-      {m.ask && <span className="faint">{m.ask}</span>}
+      {m.ask && <span className="faint asked">{m.ask}</span>}
       {m.status === 'working' && <span className="faint">{{ image: 'Making the image. About a minute.', diagram: 'Drawing the diagram. About a minute.', answer: 'Reading the passage…' }[kind]}</span>}
       {m.status === 'failed' && (
         <>
@@ -508,13 +529,14 @@ function Aside({ m, open, onRetry, onRemove, onSize }: { m: Mark; open: () => vo
           <span>{m.title}</span>
         </button>
       )}
-      {m.status === 'ready' && m.kind === 'highlight' && <button className="note-body" onClick={open}>{m.by === 'ai' && <span className="label">AI</span>}{m.body}</button>}
+      {m.status === 'ready' && m.kind === 'highlight' && m.body && <button className="note-body" onClick={open}>{m.by === 'ai' && <span className="label">AI</span>}{m.body}</button>}
+      {m.cards > 0 && <span className="faint small">{m.cards === 1 ? 'In your reviews' : `${m.cards} cards in your reviews`}</span>}
     </div>
   )
 }
 
 /** The image large, with the words it stands for under it. */
-function Viewer({ m, onAsk, onRemove, close }: { m: Mark; onAsk: () => void; onRemove: () => void; close: () => void }) {
+function Viewer({ m, onAsk, onRemember, onRemove, close }: { m: Mark; onAsk: () => void; onRemember: () => void; onRemove: () => void; close: () => void }) {
   const [sure, setSure] = useState(false)
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => { ref.current?.showModal() }, [])
@@ -529,7 +551,8 @@ function Viewer({ m, onAsk, onRemove, close }: { m: Mark; onAsk: () => void; onR
         <blockquote className="cite tall">{m.quote}</blockquote>
         <div className="row">
           <button className="btn primary" onClick={close}>Close</button>
-          <button className="btn secondary" onClick={onAsk}>Change it</button>
+          <button className="btn secondary" onClick={onRemember}>Remember</button>
+          <button className="btn quiet" onClick={onAsk}>Change it</button>
           <button className={`btn quiet ${sure ? 'danger' : ''}`} onClick={() => (sure ? onRemove() : setSure(true))}>{sure ? 'Remove it for good' : 'Remove'}</button>
         </div>
       </div>

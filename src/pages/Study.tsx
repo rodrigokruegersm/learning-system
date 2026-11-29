@@ -212,6 +212,13 @@ export function Study() {
             {revealed && card.css == null && <CardView html={card.front} className="small-q" />}
             {revealed && card.css == null && <hr className="rule" />}
             {revealed && <CardView html={card.back} css={card.css} />}
+            {revealed && card.origin && (
+              <div className="origin">
+                <blockquote className="cite full">{card.origin.passage}</blockquote>
+                {card.origin.explanation && <p className="small muted"><span className="strong">You wrote:</span> {card.origin.explanation}</p>}
+                {card.origin.bookId && <div><Link className="small" style={{ textDecoration: 'underline', textUnderlineOffset: 3 }} to={`/library/${card.origin.bookId}/read/${card.origin.ord}?at=${card.origin.start}&back=${encodeURIComponent(location.pathname + location.search)}`}>Open the page</Link></div>}
+              </div>
+            )}
             {revealed && (card.source || card.leech) && (
               <p className="small faint">
                 {card.source}

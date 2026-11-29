@@ -144,6 +144,7 @@ export function Add() {
           </>
         ) : (
           <>
+            {type === 'image' && fields.Image && <img className="card-img" src={`/media/${fields.Image}`} alt="" />}
             {area('Front', imported ? 'Front (HTML from Anki)' : type === 'case' ? 'The case' : 'Front', first)}
             {area('Back', imported ? 'Back (HTML from Anki)' : type === 'case' ? 'What a good answer contains' : 'Back')}
           </>

@@ -5,11 +5,12 @@ import { COLOR_NAME, COLORS } from './Dock.tsx'
 export type Picked = { start: number; end: number; quote: string; mark: Mark | null; x: number; top: number; bottom: number }
 
 /** What appears over selected text, or over a highlight that was clicked. */
-export function MarkPopover({ at, onColor, onNote, onAsk, onRemove, close }: {
+export function MarkPopover({ at, onColor, onNote, onAsk, onRemember, onRemove, close }: {
   at: Picked
   onColor: (c: Color) => void
   onNote: (text: string) => void
   onAsk: (what: AiWhat) => void
+  onRemember: () => void
   onRemove: () => void
   close: () => void
 }) {
@@ -18,13 +19,14 @@ export function MarkPopover({ at, onColor, onNote, onAsk, onRemove, close }: {
   const above = at.top > 120
 
   return (
-    <div className="pop" style={{ left: Math.min(Math.max(at.x, 170), 520), top: above ? at.top - 10 : at.bottom + 10, transform: `translate(-50%, ${above ? '-100%' : '0'})` }} onPointerDown={(e) => e.stopPropagation()} onPointerUp={(e) => e.stopPropagation()}>
+    <div className="pop" style={{ left: Math.min(Math.max(at.x, 220), 480), top: above ? at.top - 10 : at.bottom + 10, transform: `translate(-50%, ${above ? '-100%' : '0'})` }} onPointerDown={(e) => e.stopPropagation()} onPointerUp={(e) => e.stopPropagation()}>
       {!note && (
         <div className="pop-row">
           {COLORS.map((c) => (
             <button key={c} className={`swatch ${at.mark?.color === c ? 'on' : ''}`} style={{ background: `var(--i-${c})` }} onClick={() => onColor(c)} title={c === 'ink' ? 'Underline' : `${COLOR_NAME[c]} highlight`} aria-label={c === 'ink' ? 'Underline' : `${COLOR_NAME[c]} highlight`} />
           ))}
           <span className="dock-line" />
+          <button className="dock-btn" onClick={onRemember}>Remember</button>
           <button className="dock-btn" onClick={() => setNote(true)}>{at.mark?.body ? 'Edit note' : 'Note'}</button>
           <button className="dock-btn" onClick={() => onAsk('answer')}>Ask AI</button>
           <button className="dock-btn" onClick={() => onAsk('picture')}>Illustrate</button>

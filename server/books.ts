@@ -156,12 +156,30 @@ export async function parseBook(filename: string, bytes: Uint8Array): Promise<Pa
   return { ...parsed, title: parsed.title || fallback || 'Untitled' }
 }
 
+/**
+ * Some EPUBs cut a chapter in pieces and name the later ones by page number. They are shown as parts of
+ * the chapter before them. A book whose chapters really are numbered has mostly such titles and is left alone.
+ */
+export function nameParts(titles: string[]): string[] {
+  const page = (t: string) => /^\d{1,4}$/.test(t.trim())
+  if (titles.filter(page).length * 4 > titles.length) return titles
+  let base = ''
+  let n = 1
+  return titles.map((t) => {
+    if (page(t) && base) return `${base} (part ${++n})`
+    base = t
+    n = 1
+    return t
+  })
+}
+
 export function saveBook(db: DB, p: Parsed, now = Date.now()): number {
   return tx(db, () => {
     const chars = p.sections.reduce((a, s) => a + s.text.length, 0)
     const id = Number(db.prepare('INSERT INTO books(title, author, format, chars, created_at) VALUES(?,?,?,?,?)').run(p.title, p.author, p.format, chars, now).lastInsertRowid)
     const ins = db.prepare('INSERT INTO sections(book_id, ord, title, text) VALUES(?,?,?,?)')
-    p.sections.forEach((s, i) => ins.run(id, i, s.title, s.text))
+    const titles = nameParts(p.sections.map((s) => s.title))
+    p.sections.forEach((s, i) => ins.run(id, i, titles[i], s.text))
     return id
   })
 }

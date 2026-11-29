@@ -232,6 +232,7 @@ export function BookPage() {
           {data.sections.map((s) => (
             <Link key={s.ord} to={`/library/${id}/read/${s.ord}`} className="tr click">
               <span className="grow">{s.title}</span>
+              {(() => { const r = data.recalls.find((x) => x.ord === s.ord); return r && <span className="small muted">{[r.explained ? 'Explained' : '', r.cards ? `${r.cards} ${r.cards === 1 ? 'card' : 'cards'}` : ''].filter(Boolean).join(', ')}</span> })()}
               <span className="small faint">{Math.max(1, Math.round(s.chars / 6 / 230))} min</span>
             </Link>
           ))}

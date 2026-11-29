@@ -73,7 +73,7 @@ For every row also return:
 
 The learner sees only the label and the prompt, never the rubric, and has not read the book. ${DATA_RULE}`
 
-const FACTS = `Use only what the learner told you about themselves. Never invent facts about them: no made-up goals, numbers, people, habits or events. Where they told you too little to set a case, ask the question plainly about their own experience ("Think of the last time ... What did you do?") and do not build a scenario.`
+export const FACTS = `Use only what the learner told you about themselves. Never invent facts about them: no made-up goals, numbers, people, habits or events. Where they told you too little to set a case, ask the question plainly about their own experience ("Think of the last time ... What did you do?") and do not build a scenario.`
 
 const APPLY_SYSTEM = `You prepare the first ten minutes with a book for a learner who will use it on a real piece of work. You are given their piece of work and the whole book.
 

@@ -3,7 +3,7 @@ import { tx } from './db.ts'
 import { resolveOptions } from './options.ts'
 import { newSched } from './scheduler.ts'
 
-export type NoteType = 'basic' | 'cloze' | 'case' | 'typein' | 'anki'
+export type NoteType = 'basic' | 'cloze' | 'case' | 'typein' | 'image' | 'anki'
 export type NoteFields = Record<string, string>
 export type NoteInput = { type: NoteType; deckId: number; fields: NoteFields; source?: string; tags?: string }
 
@@ -45,11 +45,13 @@ export function renderNote(type: NoteType, fields: NoteFields): Rendered[] {
   if (type === 'anki') throw new Error('Imported cards are edited one side at a time.')
   const front = textToHtml(fields.Front ?? '')
   const back = textToHtml(fields.Back ?? '')
-  return front ? [{ ord: 0, front, back }] : []
+  // A picture card: the file name comes from the app, never from what was typed.
+  const image = type === 'image' && /^[\w.-]+$/.test(fields.Image ?? '') ? `<img src="/media/${fields.Image}" alt=""><br>` : ''
+  return front ? [{ ord: 0, front: image + front, back }] : []
 }
 
 export function validateNote(input: NoteInput): string | null {
-  if (!['basic', 'cloze', 'case', 'typein'].includes(input.type)) return 'Unknown card type.'
+  if (!['basic', 'cloze', 'case', 'typein', 'image'].includes(input.type)) return 'Unknown card type.'
   if (input.type === 'cloze') {
     if (!clozeNumbers(input.fields.Text ?? '').length) return 'A cloze card needs at least one deletion, like {{c1::this}}.'
     return null

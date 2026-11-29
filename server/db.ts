@@ -138,6 +138,31 @@ CREATE TABLE IF NOT EXISTS orient_rows (
   applied TEXT NOT NULL DEFAULT '',
   applied_at INTEGER
 );
+CREATE TABLE IF NOT EXISTS recalls (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+  section_ord INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  start INTEGER NOT NULL DEFAULT 0,
+  end INTEGER NOT NULL DEFAULT 0,
+  explanation TEXT NOT NULL,
+  verdict TEXT NOT NULL,
+  points TEXT NOT NULL DEFAULT '[]',
+  tries INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL,
+  done_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_recalls_section ON recalls(book_id, section_ord);
+CREATE TABLE IF NOT EXISTS note_sources (
+  note_id INTEGER PRIMARY KEY REFERENCES notes(id) ON DELETE CASCADE,
+  book_id INTEGER REFERENCES books(id) ON DELETE SET NULL,
+  section_ord INTEGER NOT NULL,
+  start INTEGER NOT NULL,
+  end INTEGER NOT NULL,
+  passage TEXT NOT NULL,
+  explanation TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_note_sources ON note_sources(book_id, section_ord);
 CREATE TABLE IF NOT EXISTS marks (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,

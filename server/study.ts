@@ -74,6 +74,8 @@ export type StudyCard = {
   leech: boolean
   intervals: Record<Rating, string>
   kind: 'new' | 'learn' | 'review'
+  /** Where in a book this card came from. Shown only with the answer. */
+  origin: { bookId: number | null; ord: number; start: number; passage: string; explanation: string } | null
 }
 
 export type Next = { card: StudyCard | null; counts: Counts; nextLearnAt: number | null }
@@ -121,6 +123,7 @@ async function toStudyCard(db: DB, row: CardRow, now: number): Promise<StudyCard
     leech: !!row.leech,
     intervals: { 1: p[1].label, 2: p[2].label, 3: p[3].label, 4: p[4].label },
     kind: row.state === State.New ? 'new' : row.state === State.Review ? 'review' : 'learn',
+    origin: (db.prepare('SELECT book_id AS bookId, section_ord AS ord, start, passage, explanation FROM note_sources WHERE note_id = ?').get(row.note_id) as StudyCard['origin'] | undefined) ?? null,
   }
 }
 

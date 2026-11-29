@@ -89,6 +89,7 @@ function Item({ i }: { i: SavedItem }) {
     <Link to={to} className="saved">
       <p className="saved-quote"><mark className={`m-${m.color}`}>{m.quote.length > 420 ? `${m.quote.slice(0, 420)}…` : m.quote}</mark></p>
       {m.body && <p>{m.body}</p>}
+      {m.cards > 0 && <span className="faint small">In your reviews</span>}
       {m.body && m.by === 'ai' && <span className="faint small">AI</span>}
     </Link>
   )

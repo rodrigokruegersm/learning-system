@@ -16,6 +16,7 @@ import { bookDeck, deckBooks, listBooks, parseBook, saveBook, setDeckBooks } fro
 import { explain, finish, ideaView, learnState, lockGuess, nextIdea, skipIdea, suggestGrade, type ProposedCard } from './learn.ts'
 import { addRow, answerCases, chooseStart, commit, deleteRow, findOrientation, openRow, orientationView, restart, startOrientation, updateRow, type StartInput } from './orient.ts'
 import { addHighlight, addInk, askAi, deleteMark, failStale, getMark, retryJob, runJob, saved, sectionMarks, updateMark, type AiWhat } from './marks.ts'
+import { addCards, check, finishInfo, propose, recallStates, skipCards, type CardInput, type CheckInput } from './recall.ts'
 import { makeDraw, type Draw } from './draw.ts'
 import { makeTutor, TutorError, type Tutor } from './tutor.ts'
 
@@ -42,7 +43,7 @@ const MIME: Record<string, string> = {
 
 function file(path: string): Response | null {
   if (!existsSync(path) || !statSync(path).isFile()) return null
-  return new Response(readFileSync(path), { headers: { 'content-type': MIME[extname(path).toLowerCase()] ?? 'application/octet-stream', 'cache-control': extname(path) === '.html' ? 'no-cache' : 'max-age=3600' } })
+  return new Response(readFileSync(path), { headers: { ...(extname(path).toLowerCase() === '.svg' ? { 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox" } : {}), 'content-type': MIME[extname(path).toLowerCase()] ?? 'application/octet-stream', 'cache-control': extname(path) === '.html' ? 'no-cache' : 'max-age=3600' } })
 }
 
 class Problem extends Error {}
@@ -250,7 +251,7 @@ export function createApp(cfg: AppConfig) {
     const book = bookOrFail(id(c.req.param('id')))
     const sections = db.prepare('SELECT ord, title, LENGTH(text) AS chars FROM sections WHERE book_id = ? ORDER BY ord').all(book.id) as { ord: number; title: string; chars: number }[]
     const decks = db.prepare('SELECT d.id, d.name FROM deck_books db JOIN decks d ON d.id = db.deck_id WHERE db.book_id = ? ORDER BY d.name').all(book.id)
-    return c.json({ ...book, sections, decks })
+    return c.json({ ...book, sections, decks, recalls: recallStates(db, book.id) })
   })
 
   app.get('/api/books/:id/sections/:ord', (c) => {
@@ -309,6 +310,17 @@ export function createApp(cfg: AppConfig) {
     res.headers.set('x-content-type-options', 'nosniff')
     return res
   })
+  // ---- remembering ----
+  const recall = { db, tutor, visuals: marks.dir, mediaDir: cfg.mediaDir }
+  app.post('/api/recall/check', async (c) => c.json(await check(recall, (await c.req.json()) as CheckInput)))
+  app.post('/api/recall/:id/propose', async (c) => c.json(await propose(recall, id(c.req.param('id')), ((await c.req.json()) as { picks?: { start: number; end: number }[] }).picks ?? [])))
+  app.post('/api/recall/:id/cards', async (c) => c.json(await addCards(recall, id(c.req.param('id')), ((await c.req.json()) as { cards?: CardInput[] }).cards ?? [])))
+  app.post('/api/recall/:id/done', (c) => {
+    skipCards(db, id(c.req.param('id')))
+    return c.json({ ok: true })
+  })
+  app.get('/api/books/:id/sections/:ord/finish', (c) => c.json(finishInfo(db, bookOrFail(id(c.req.param('id'))).id, Number(c.req.param('ord')))))
+
   app.get('/api/saved', (c) => c.json(saved(db)))
 
   // ---- learn ----
