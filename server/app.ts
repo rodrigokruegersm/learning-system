@@ -12,8 +12,11 @@ import { stats } from './stats.ts'
 import { findAnkiProfiles, importAnki } from './anki-import.ts'
 import { newSched, type Rating } from './scheduler.ts'
 import { dayStart, DAY_MS } from './time.ts'
+import { deckBooks, listBooks, parseBook, saveBook, setDeckBooks } from './books.ts'
+import { explain, finish, ideaView, learnState, lockGuess, nextIdea, skipIdea, suggestGrade, type ProposedCard } from './learn.ts'
+import { makeTutor, TutorError, type Tutor } from './tutor.ts'
 
-export type AppConfig = { db: DB; mediaDir: string; distDir?: string; ankiBase?: string }
+export type AppConfig = { db: DB; mediaDir: string; distDir?: string; ankiBase?: string; tutor?: Tutor }
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -49,10 +52,11 @@ function id(raw: string | undefined): number {
 
 export function createApp(cfg: AppConfig) {
   const { db } = cfg
+  const tutor = cfg.tutor ?? makeTutor()
   const app = new Hono()
 
   app.onError((err, c) => {
-    const known = err instanceof Problem || !(err instanceof TypeError || err instanceof ReferenceError || err instanceof SyntaxError)
+    const known = err instanceof Problem || err instanceof TutorError || !(err instanceof TypeError || err instanceof ReferenceError || err instanceof SyntaxError)
     if (!known) console.error(err)
     return c.json({ error: known ? err.message : 'Something went wrong on the server. The details are in its log.' }, known ? 400 : 500)
   })
@@ -83,8 +87,10 @@ export function createApp(cfg: AppConfig) {
   })
 
   app.post('/api/decks', async (c) => {
-    const body = (await c.req.json()) as { name?: string; parentId?: number | null }
+    const body = (await c.req.json()) as { name?: string; parentId?: number | null; goal?: string; bookIds?: number[] }
     const newId = createDeck(db, body.name ?? '', body.parentId ?? null)
+    if (body.goal?.trim()) db.prepare('UPDATE decks SET goal = ? WHERE id = ?').run(body.goal.trim(), newId)
+    if (body.bookIds?.length) setDeckBooks(db, newId, body.bookIds.map((x) => id(String(x))))
     return c.json({ id: newId })
   })
 
@@ -94,7 +100,9 @@ export function createApp(cfg: AppConfig) {
     const ids = subtreeIds(db, deck.id)
     const total = (db.prepare(`SELECT COUNT(*) AS n FROM cards WHERE deck_id IN (${ids.map(() => '?').join(',')})`).get(...ids) as { n: number }).n
     return c.json({
-      deck: { id: deck.id, name: deck.name, fullName: fullName(db, deck.id), parentId: deck.parent_id, origin: deck.origin, subDecks: ids.length - 1 },
+      deck: { id: deck.id, name: deck.name, fullName: fullName(db, deck.id), parentId: deck.parent_id, origin: deck.origin, subDecks: ids.length - 1, goal: deck.goal ?? '' },
+      books: deckBooks(db, deck.id).map((b) => ({ id: b.id, title: b.title, author: b.author, sections: b.sections, at: Math.min(b.cursor_ord, b.sections) })),
+      learn: learnState(db, deck.id),
       counts: counts(db, deck.id),
       total,
       options,
@@ -104,8 +112,10 @@ export function createApp(cfg: AppConfig) {
 
   app.patch('/api/decks/:id', async (c) => {
     const deck = deckOrFail(id(c.req.param('id')))
-    const body = (await c.req.json()) as { name?: string; options?: Record<string, unknown> }
+    const body = (await c.req.json()) as { name?: string; options?: Record<string, unknown>; goal?: string; bookIds?: number[] }
     if (body.name !== undefined) renameDeck(db, deck.id, body.name)
+    if (body.goal !== undefined) db.prepare('UPDATE decks SET goal = ? WHERE id = ?').run(body.goal.trim(), deck.id)
+    if (body.bookIds) setDeckBooks(db, deck.id, body.bookIds.map((x) => id(String(x))))
     const options = body.options ? saveOptions(db, deck.id, body.options) : resolveOptions(db, deck.id).options
     return c.json({ options })
   })
@@ -118,6 +128,12 @@ export function createApp(cfg: AppConfig) {
   app.post('/api/study/answer', async (c) => {
     const body = (await c.req.json()) as { cardId: number; rating: number; durationMs?: number }
     return c.json(await answerCard(db, id(String(body.cardId)), body.rating as Rating, Date.now(), Math.max(0, Number(body.durationMs) || 0)))
+  })
+
+  app.post('/api/study/suggest', async (c) => {
+    const body = (await c.req.json()) as { cardId: number; answer?: string }
+    if (!body.answer?.trim()) throw new Problem('There is no typed answer to check.')
+    return c.json(await suggestGrade(db, tutor, id(String(body.cardId)), body.answer))
   })
 
   app.post('/api/study/undo', (c) => c.json({ undone: undo(db) }))
@@ -187,8 +203,82 @@ export function createApp(cfg: AppConfig) {
       total,
       minutes: Math.max(1, Math.round((cards * secondsPerCard) / 60)),
       studiedDays: new Set(days.map((r) => dayStart(r.review_at))).size,
+      learn: top
+        .map((d) => ({ id: d.id, name: d.name, ...learnState(db, d.id, now) }))
+        .filter((d) => d.openIdeaId !== null || (d.hasMore && d.doneToday === 0))
+        .map((d) => ({ id: d.id, name: d.name, inProgress: d.openIdeaId !== null })),
       hasDecks: top.length > 0,
     })
+  })
+
+  // ---- library ----
+  app.get('/api/tutor', (c) => c.json({ mode: tutor.mode }))
+
+  app.get('/api/books', (c) => c.json({ books: listBooks(db) }))
+
+  app.post('/api/books', async (c) => {
+    const bytes = new Uint8Array(await c.req.arrayBuffer())
+    if (!bytes.length) throw new Problem('That file is empty.')
+    if (bytes.length > 300 * 1024 * 1024) throw new Problem('That file is over 300 MB.')
+    const parsed = await parseBook(c.req.query('name') ?? 'book', bytes)
+    const bookId = saveBook(db, parsed)
+    return c.json({ id: bookId, title: parsed.title, author: parsed.author, sections: parsed.sections.length })
+  })
+
+  const bookOrFail = (bookId: number) => {
+    const book = db.prepare('SELECT id, title, author, format, chars FROM books WHERE id = ?').get(bookId) as { id: number; title: string; author: string; format: string; chars: number } | undefined
+    if (!book) throw new Problem('That book is not in the library.')
+    return book
+  }
+
+  app.get('/api/books/:id', (c) => {
+    const book = bookOrFail(id(c.req.param('id')))
+    const sections = db.prepare('SELECT ord, title, LENGTH(text) AS chars FROM sections WHERE book_id = ? ORDER BY ord').all(book.id) as { ord: number; title: string; chars: number }[]
+    const decks = db.prepare('SELECT d.id, d.name FROM deck_books db JOIN decks d ON d.id = db.deck_id WHERE db.book_id = ? ORDER BY d.name').all(book.id)
+    return c.json({ ...book, sections, decks })
+  })
+
+  app.get('/api/books/:id/sections/:ord', (c) => {
+    const book = bookOrFail(id(c.req.param('id')))
+    const ord = Number(c.req.param('ord'))
+    const section = db.prepare('SELECT ord, title, text FROM sections WHERE book_id = ? AND ord = ?').get(book.id, ord) as { ord: number; title: string; text: string } | undefined
+    if (!section) throw new Problem('That part of the book does not exist.')
+    const last = (db.prepare('SELECT MAX(ord) AS n FROM sections WHERE book_id = ?').get(book.id) as { n: number }).n
+    return c.json({ book: { id: book.id, title: book.title, author: book.author }, ...section, last })
+  })
+
+  app.patch('/api/books/:id', async (c) => {
+    const book = bookOrFail(id(c.req.param('id')))
+    const body = (await c.req.json()) as { title?: string; author?: string }
+    const title = body.title === undefined ? book.title : body.title.trim()
+    if (!title) throw new Problem('Give the book a title.')
+    db.prepare('UPDATE books SET title = ?, author = ? WHERE id = ?').run(title, body.author === undefined ? book.author : body.author.trim(), book.id)
+    return c.json({ ok: true })
+  })
+
+  app.delete('/api/books/:id', (c) => {
+    db.prepare('DELETE FROM books WHERE id = ?').run(bookOrFail(id(c.req.param('id'))).id)
+    return c.json({ ok: true })
+  })
+
+  // ---- learn ----
+  app.post('/api/learn/:deckId/next', async (c) => c.json(await nextIdea(db, tutor, deckOrFail(id(c.req.param('deckId'))).id)))
+  app.get('/api/learn/ideas/:id', (c) => c.json(ideaView(db, id(c.req.param('id')))))
+  app.post('/api/learn/ideas/:id/guess', async (c) => {
+    const body = (await c.req.json()) as { guess?: string }
+    return c.json(await lockGuess(db, tutor, id(c.req.param('id')), body.guess ?? ''))
+  })
+  app.post('/api/learn/ideas/:id/explain', async (c) => {
+    const body = (await c.req.json()) as { explanation?: string; limits?: string }
+    return c.json(await explain(db, tutor, id(c.req.param('id')), body.explanation ?? '', body.limits ?? ''))
+  })
+  app.post('/api/learn/ideas/:id/finish', async (c) => {
+    const body = (await c.req.json()) as { cards?: ProposedCard[] }
+    return c.json(await finish(db, id(c.req.param('id')), body.cards ?? []))
+  })
+  app.post('/api/learn/ideas/:id/skip', (c) => {
+    skipIdea(db, id(c.req.param('id')))
+    return c.json({ ok: true })
   })
 
   // ---- Anki ----

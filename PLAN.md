@@ -118,9 +118,9 @@ A web app that runs on your Mac and opens in the browser. Nothing is hosted.
 - Interface: React and TypeScript.
 - Local server and storage: Node with SQLite. Books, passages, ideas, answers and the journal live in one folder you can back up.
 - Scheduling: `ts-fsrs`.
-- Tutor and grader: Claude API. The grader runs as a separate pass from the tutor, with the criteria fixed before your answer.
+- Tutor and grader: Claude (Opus 5.5), through the Claude Code login on this Mac, or the API if `ANTHROPIC_API_KEY` is set. The grading criteria are fixed when the passage is picked, before you answer.
 - Reading books in: EPUB and PDF parsers, on-device OCR for photos, on-device speech-to-text for audiobooks and for your spoken answers.
-- Needs: an Anthropic API key.
+- Needs: Claude Code signed in on this Mac, or an Anthropic API key.
 
 ## 10. Roadmap
 
@@ -128,7 +128,7 @@ A web app that runs on your Mac and opens in the browser. Nothing is hosted.
 
 **Phase 1. Review.** Done. Decks, cards, the review screen with the four grades, FSRS, Add, Browse, Stats, deck options, and import of your Anki collection.
 
-**Phase 1b. Learn.** Add an EPUB or PDF, create a deck from books, and the predict, read, explain flow that produces cards.
+**Phase 1b. Learn.** Done. Library with EPUB, PDF and text files (store-locked files are refused, never unlocked), decks with a goal and linked books, the predict, read, explain flow that produces cards, and a tutor-suggested grade when you type an answer in review. Not yet: the eight-question check of what you already know when a deck is created.
 
 **Phase 2. Paper and audio.** Phone photos to the Mac, on-device reading with the correction view, audiobook transcription with timestamps, spoken answers.
 

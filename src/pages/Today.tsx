@@ -63,6 +63,18 @@ export function TodayPage() {
             </div>
           </>
         )}
+        {data && data.learn.length > 0 && (
+          <div className="stack">
+            <span className="label" style={{ paddingBottom: 8 }}>New idea</span>
+            <hr className="rule" />
+            {data.learn.map((d) => (
+              <Link key={d.id} to={`/learn/${d.id}`} className="kv wide">
+                <span>{d.name}</span>
+                <span className="muted">{d.inProgress ? 'Continue where you stopped' : 'One new idea from your books, about 10 minutes'}</span>
+              </Link>
+            ))}
+          </div>
+        )}
         {data && data.hasDecks && <p className="small faint">Studied on {data.studiedDays} of the last 7 days.</p>}
       </div>
     </Layout>

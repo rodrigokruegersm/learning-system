@@ -28,6 +28,8 @@ export function Study() {
   const [problem, setProblem] = useState<string | null>(null)
   const [timeUp, setTimeUp] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [hint, setHint] = useState<{ cardId: number; rating: 1 | 2 | 3 | 4; reason: string } | null>(null)
+  const [checking, setChecking] = useState(false)
   const shownAt = useRef(Date.now())
   // One session lasts as long as this screen stays open, across decks. A timed session ends at a fixed moment.
   const answered = useRef(0)
@@ -51,6 +53,8 @@ export function Study() {
       }
       setNext(n)
       setRevealed(false)
+      setHint(null)
+      setChecking(false)
       setTyped('')
       setMenu(false)
       setProblem(null)
@@ -67,6 +71,21 @@ export function Study() {
   }, [deckId, load])
 
   const card = next?.card ?? null
+
+  // After the answer is shown, the tutor suggests a grade for what was typed. The learner still decides.
+  const reveal = () => {
+    setRevealed(true)
+    if (!card || !typed.trim()) return
+    const cardId = card.id
+    setChecking(true)
+    api.suggest(cardId, typed).then(
+      (s) => {
+        setHint({ cardId, ...s })
+        setChecking(false)
+      },
+      () => setChecking(false),
+    )
+  }
 
   const grade = async (rating: 1 | 2 | 3 | 4) => {
     if (!card || busy) return
@@ -122,7 +141,7 @@ export function Study() {
       if (typing) {
         if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && card && !revealed) {
           e.preventDefault()
-          setRevealed(true)
+          reveal()
         }
         return
       }
@@ -130,7 +149,7 @@ export function Study() {
       if (!card) return
       if (e.key === ' ' || e.key === 'Enter') {
         e.preventDefault()
-        revealed ? grade(3) : setRevealed(true)
+        revealed ? grade(3) : reveal()
       } else if (revealed && ['1', '2', '3', '4'].includes(e.key)) grade(Number(e.key) as 1 | 2 | 3 | 4)
       else if (e.key === 'z') undo()
       else if (e.key === 'e') edit()
@@ -207,6 +226,12 @@ export function Study() {
               <div className="yours">
                 <span className="label">Your answer</span>
                 <span style={{ fontSize: 16, lineHeight: '24px', whiteSpace: 'pre-wrap' }}>{typed}</span>
+                {checking && <span className="small faint">The tutor is comparing it…</span>}
+                {hint && hint.cardId === card.id && (
+                  <span className="small muted">
+                    The tutor suggests <span className="strong">{GRADES[hint.rating - 1][1]}</span>. {hint.reason} You decide.
+                  </span>
+                )}
               </div>
             )}
             {note && <p className="small faint">{note}</p>}
@@ -218,7 +243,7 @@ export function Study() {
             </button>
             {!revealed ? (
               <div className="row gap-12">
-                <button className="btn primary" onClick={() => setRevealed(true)}>
+                <button className="btn primary" onClick={reveal}>
                   Show answer
                 </button>
                 <span className="key">{typed ? '⌘ Enter' : 'Space'}</span>

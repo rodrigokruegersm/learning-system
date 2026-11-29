@@ -57,7 +57,7 @@ export function Decks() {
               {importing ? 'Importing…' : anki.data?.lastImport ? 'Update from Anki' : 'Import from Anki'}
             </button>
           )}
-          <button className="btn secondary" onClick={() => setCreating(true)}>
+          <button className="btn secondary" onClick={() => nav('/decks/new')}>
             Create deck
           </button>
         </div>

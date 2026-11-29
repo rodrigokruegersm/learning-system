@@ -56,6 +56,52 @@ CREATE TABLE IF NOT EXISTS revlog (
   imported INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS books (
+  id INTEGER PRIMARY KEY,
+  title TEXT NOT NULL,
+  author TEXT NOT NULL DEFAULT '',
+  format TEXT NOT NULL,
+  chars INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sections (
+  id INTEGER PRIMARY KEY,
+  book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+  ord INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  text TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS deck_books (
+  deck_id INTEGER NOT NULL REFERENCES decks(id) ON DELETE CASCADE,
+  book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+  cursor_ord INTEGER NOT NULL DEFAULT 0,
+  cursor_char INTEGER NOT NULL DEFAULT 0,
+  linked_at INTEGER NOT NULL,
+  PRIMARY KEY (deck_id, book_id)
+);
+CREATE TABLE IF NOT EXISTS ideas (
+  id INTEGER PRIMARY KEY,
+  deck_id INTEGER NOT NULL REFERENCES decks(id) ON DELETE CASCADE,
+  book_id INTEGER REFERENCES books(id) ON DELETE SET NULL,
+  book_title TEXT NOT NULL,
+  section_ord INTEGER NOT NULL,
+  section_title TEXT NOT NULL,
+  title TEXT NOT NULL,
+  question TEXT NOT NULL,
+  passage TEXT NOT NULL,
+  rubric TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'open',
+  guess TEXT,
+  gap TEXT,
+  explanation TEXT,
+  limits TEXT,
+  feedback TEXT,
+  cards_added INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  done_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_sections_book ON sections(book_id, ord);
+CREATE INDEX IF NOT EXISTS idx_ideas_deck ON ideas(deck_id, status);
 CREATE INDEX IF NOT EXISTS idx_cards_deck ON cards(deck_id);
 CREATE INDEX IF NOT EXISTS idx_cards_note ON cards(note_id);
 CREATE INDEX IF NOT EXISTS idx_cards_state_due ON cards(state, due);
@@ -68,6 +114,8 @@ export function openDb(path: string): DB {
   const db = new DatabaseSync(path)
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;')
   db.exec(SCHEMA)
+  const deckCols = db.prepare('PRAGMA table_info(decks)').all() as { name: string }[]
+  if (!deckCols.some((c) => c.name === 'goal')) db.exec("ALTER TABLE decks ADD COLUMN goal TEXT NOT NULL DEFAULT ''")
   return db
 }
 

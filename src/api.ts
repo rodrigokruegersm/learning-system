@@ -14,7 +14,9 @@ export type Options = {
   newOrder: 'oldest' | 'random'
 }
 export type DeckDetail = {
-  deck: { id: number; name: string; fullName: string; parentId: number | null; origin: string | null; subDecks: number }
+  deck: { id: number; name: string; fullName: string; parentId: number | null; origin: string | null; subDecks: number; goal: string }
+  books: { id: number; title: string; author: string; sections: number; at: number }[]
+  learn: { openIdeaId: number | null; doneToday: number; hasMore: boolean; ideas: { id: number; title: string; book: string; doneAt: number; cards: number }[] }
   counts: Counts
   total: number
   options: Options
@@ -47,14 +49,35 @@ export type Stats = {
   answers: { label: string; count: number }[]
   totalCards: number
 }
-export type Today = { decks: { id: number; name: string; counts: Counts }[]; total: Counts; minutes: number; studiedDays: number; hasDecks: boolean }
+export type Today = { decks: { id: number; name: string; counts: Counts }[]; total: Counts; minutes: number; studiedDays: number; hasDecks: boolean; learn: { id: number; name: string; inProgress: boolean }[] }
 export type Note = { id: number; type: string; fields: Record<string, string>; source: string; tags: string; deckId: number | null; cards: { id: number; front: string; back: string }[] }
 export type ImportSummary = { decks: number; notes: number; cards: number; alreadyHad: number; media: number; reviews: number }
+
+export type Book = { id: number; title: string; author: string; format: string; words: number; sections: number; decks: { id: number; name: string }[] }
+export type BookDetail = { id: number; title: string; author: string; format: string; chars: number; sections: { ord: number; title: string; chars: number }[]; decks: { id: number; name: string }[] }
+export type SectionText = { book: { id: number; title: string; author: string }; ord: number; title: string; text: string; last: number }
+export type ProposedCard = { type: 'basic' | 'cloze' | 'case'; front: string; back: string }
+export type Feedback = { criteria: { criterion: string; met: boolean; note: string }[]; limits_note: string; verdict: 'not_yet' | 'partly' | 'solid'; cards: ProposedCard[] }
+export type Idea = {
+  id: number
+  deckId: number
+  deckName: string
+  status: 'open' | 'done' | 'skipped'
+  question: string
+  guess: string | null
+  title: string | null
+  passage: string | null
+  gap: string | null
+  source: { book: string; section: string; bookId: number | null; sectionOrd: number }
+  explanation: string | null
+  limits: string | null
+  feedback: Feedback | null
+}
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response
   try {
-    res = await fetch(path, { ...init, headers: init?.body ? { 'content-type': 'application/json' } : undefined })
+    res = await fetch(path, { ...init, headers: typeof init?.body === 'string' ? { 'content-type': 'application/json' } : undefined })
   } catch {
     throw new Error('The app is not responding. Check that it is still running.')
   }
@@ -67,8 +90,8 @@ const body = (method: string, data: unknown): RequestInit => ({ method, body: JS
 export const api = {
   decks: () => call<{ decks: DeckItem[]; studied: { cards: number; seconds: number } }>('/api/decks'),
   deck: (id: number) => call<DeckDetail>(`/api/decks/${id}`),
-  createDeck: (name: string, parentId: number | null) => call<{ id: number }>('/api/decks', body('POST', { name, parentId })),
-  updateDeck: (id: number, patch: { name?: string; options?: Partial<Options> }) => call<{ options: Options }>(`/api/decks/${id}`, body('PATCH', patch)),
+  createDeck: (name: string, parentId: number | null, extra?: { goal?: string; bookIds?: number[] }) => call<{ id: number }>('/api/decks', body('POST', { name, parentId, ...extra })),
+  updateDeck: (id: number, patch: { name?: string; options?: Partial<Options>; goal?: string; bookIds?: number[] }) => call<{ options: Options }>(`/api/decks/${id}`, body('PATCH', patch)),
   deleteDeck: (id: number) => call<{ deletedCards: number }>(`/api/decks/${id}`, { method: 'DELETE' }),
   next: (deckId: number) => call<Next>(`/api/study/${deckId}/next`),
   answer: (cardId: number, rating: number, durationMs: number) => call<{ leech: boolean; suspended: boolean }>('/api/study/answer', body('POST', { cardId, rating, durationMs })),
@@ -82,5 +105,19 @@ export const api = {
   stats: (deckId: number | null) => call<Stats>(`/api/stats${deckId ? `?deck=${deckId}` : ''}`),
   today: () => call<Today>('/api/today'),
   anki: () => call<{ profiles: string[]; lastImport: string | null }>('/api/anki'),
+  tutor: () => call<{ mode: 'api' | 'claude-code' | 'none' }>('/api/tutor'),
+  books: () => call<{ books: Book[] }>('/api/books'),
+  book: (id: number) => call<BookDetail>(`/api/books/${id}`),
+  section: (bookId: number, ord: number) => call<SectionText>(`/api/books/${bookId}/sections/${ord}`),
+  addBook: (file: File) => call<{ id: number; title: string; author: string; sections: number }>(`/api/books?name=${encodeURIComponent(file.name)}`, { method: 'POST', body: file }),
+  updateBook: (id: number, patch: { title?: string; author?: string }) => call<{ ok: true }>(`/api/books/${id}`, body('PATCH', patch)),
+  deleteBook: (id: number) => call<{ ok: true }>(`/api/books/${id}`, { method: 'DELETE' }),
+  learnNext: (deckId: number) => call<Idea>(`/api/learn/${deckId}/next`, { method: 'POST' }),
+  idea: (id: number) => call<Idea>(`/api/learn/ideas/${id}`),
+  guess: (id: number, guess: string) => call<Idea>(`/api/learn/ideas/${id}/guess`, body('POST', { guess })),
+  explain: (id: number, explanation: string, limits: string) => call<Idea>(`/api/learn/ideas/${id}/explain`, body('POST', { explanation, limits })),
+  finishIdea: (id: number, cards: ProposedCard[]) => call<{ added: number }>(`/api/learn/ideas/${id}/finish`, body('POST', { cards })),
+  skipIdea: (id: number) => call<{ ok: true }>(`/api/learn/ideas/${id}/skip`, { method: 'POST' }),
+  suggest: (cardId: number, answer: string) => call<{ rating: 1 | 2 | 3 | 4; reason: string }>('/api/study/suggest', body('POST', { cardId, answer })),
   importAnki: () => call<ImportSummary>('/api/anki/import', body('POST', {})),
 }

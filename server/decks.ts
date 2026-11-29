@@ -2,7 +2,7 @@ import type { DB } from './db.ts'
 import { tx } from './db.ts'
 import { cleanOptions, resolveOptions, type DeckOptions } from './options.ts'
 
-export type DeckRow = { id: number; name: string; parent_id: number | null; origin: string | null; options: string | null; created_at: number }
+export type DeckRow = { id: number; name: string; parent_id: number | null; origin: string | null; options: string | null; created_at: number; goal: string }
 
 export function allDecks(db: DB): DeckRow[] {
   return db.prepare('SELECT * FROM decks ORDER BY name COLLATE NOCASE').all() as DeckRow[]

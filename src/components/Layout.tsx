@@ -7,6 +7,7 @@ const NAV: [string, string][] = [
   ['/add', 'Add'],
   ['/browse', 'Browse'],
   ['/stats', 'Stats'],
+  ['/library', 'Library'],
 ]
 
 export function useTheme() {
