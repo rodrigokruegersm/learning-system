@@ -10,7 +10,8 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "import:anki": "tsx server/cli-import.ts",
-    "seed": "tsx server/cli-seed.ts"
+    "seed": "tsx server/cli-seed.ts",
+    "book:add": "tsx server/cli-book.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.14.0",
