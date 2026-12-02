@@ -2,9 +2,16 @@
 
 A personal learning app that runs on your own Mac. The review side works like Anki (decks, cards, Again / Hard / Good / Easy, spaced intervals) and can bring in an existing Anki collection.
 
+## What you need
+
+- A Mac with [Node.js 26](https://nodejs.org) or newer (the app uses Node's built-in SQLite).
+- [Claude Code](https://claude.com/claude-code) installed and signed in, for the tutor. Or start the app with `ANTHROPIC_API_KEY` set.
+- Optional: the Codex CLI signed in to ChatGPT, for the "Illustrate" pictures.
+- Your own books (EPUB, PDF or text). The app comes empty: no books, decks or notes are included.
+
 ## Start it
 
-Double-click `Learning System.command`, or run:
+Download the code (green **Code** button, then **Download ZIP**, or `git clone`), open the folder, and double-click `Learning System.command`, or run:
 
 ```
 npm install
