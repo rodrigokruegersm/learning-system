@@ -221,3 +221,30 @@ describe('options', () => {
     await expect(saveOptions(db, deck, { desiredRetention: 0.5 })).rejects.toThrow('between 70% and 97%')
   })
 })
+
+describe("multiple choice", () => {
+  it("uses custom Distractors when present and returns 4 shuffled choices with 1 correct", async () => {
+    const { db, deck } = await setup(0)
+    await createNote(db, {
+      type: "basic",
+      deckId: deck,
+      fields: {
+        Front: "Q?",
+        Back: "Right answer",
+        Distractors: JSON.stringify(["Wrong A", "Wrong B", "Wrong C"]),
+      },
+    }, T0)
+    const n = await next(db, deck, T0)
+    expect(n.card?.choices).toHaveLength(4)
+    expect(n.card?.choices.filter((c) => c.correct)).toHaveLength(1)
+    expect(n.card?.choices.find((c) => c.correct)?.text).toBe("Right answer")
+  })
+
+  it("auto-samples distractors from sibling cards when Distractors is omitted", async () => {
+    const { db, deck } = await setup(4)
+    const n = await next(db, deck, T0)
+    expect(n.card?.choices).toHaveLength(4)
+    expect(n.card?.choices.filter((c) => c.correct)).toHaveLength(1)
+    expect(new Set(n.card?.choices.map((c) => c.text)).size).toBe(4)
+  })
+})

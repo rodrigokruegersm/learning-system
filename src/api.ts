@@ -22,6 +22,7 @@ export type DeckDetail = {
   options: Options
   optionsOwner: { id: number; name: string } | null
 }
+export type StudyChoice = { id: string; text: string; correct: boolean }
 export type StudyCard = {
   id: number
   noteId: number
@@ -36,6 +37,7 @@ export type StudyCard = {
   leech: boolean
   intervals: Record<1 | 2 | 3 | 4, string>
   kind: 'new' | 'learn' | 'review'
+  choices: StudyChoice[]
   origin: { bookId: number | null; ord: number; start: number; passage: string; explanation: string } | null
 }
 export type Next = { card: StudyCard | null; counts: Counts; nextLearnAt: number | null }

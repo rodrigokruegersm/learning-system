@@ -9,6 +9,7 @@ import { dayEnd, dayStart } from './time.ts'
 export const LEARN_AHEAD_MS = 20 * 60_000
 
 export type Counts = { new: number; learn: number; review: number }
+export type StudyChoice = { id: string; text: string; correct: boolean }
 
 type CardRow = {
   id: number
@@ -30,6 +31,112 @@ type CardRow = {
 
 const marks = (ids: number[]) => ids.map(() => '?').join(',')
 const ACTIVE = 'suspended = 0 AND buried_until <= ?'
+
+function plainText(html: string): string {
+  return html
+    .replace(/<br\s*\/?>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&nbsp;/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function parseDistractors(raw: string | undefined): string[] {
+  if (!raw?.trim()) return []
+  const trimmed = raw.trim()
+  if (trimmed.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(trimmed)
+      if (Array.isArray(parsed)) return parsed.map((v) => String(v).trim()).filter(Boolean)
+    } catch {
+      // fall through to line splitting
+    }
+  }
+  return trimmed
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+}
+
+function shuffle<T>(items: T[]): T[] {
+  const out = [...items]
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1))
+    ;[out[i], out[j]] = [out[j], out[i]]
+  }
+  return out
+}
+
+async function buildChoices(db: DB, row: CardRow, noteType: string, fieldsJson: string): Promise<StudyChoice[]> {
+  let fields: Record<string, string> = {}
+  try {
+    fields = JSON.parse(fieldsJson) as Record<string, string>
+  } catch {
+    fields = {}
+  }
+
+  let correctText = ''
+  if (noteType === 'cloze') {
+    const matches = [...(fields.Text ?? '').matchAll(/\{\{c(\d+)::([\s\S]*?)(?:::[\s\S]*?)?\}\}/g)]
+      .filter((m) => Number(m[1]) === row.ord + 1)
+      .map((m) => m[2].trim())
+    correctText = matches.join(' / ') || plainText(row.back)
+  } else {
+    correctText = fields.Back?.trim() || plainText(row.back)
+  }
+  if (!correctText || correctText.length > 360) return []
+
+  const seen = new Set<string>([correctText.toLowerCase()])
+  const distractors: string[] = []
+  const pushOption = (candidate: string) => {
+    const clean = candidate.replace(/\s+/g, ' ').trim()
+    if (!clean || clean.length > 360) return
+    const key = clean.toLowerCase()
+    if (seen.has(key)) return
+    seen.add(key)
+    distractors.push(clean)
+  }
+
+  for (const d of parseDistractors(fields.Distractors)) {
+    pushOption(d)
+    if (distractors.length >= 3) break
+  }
+
+  if (distractors.length < 3) {
+    const siblings = await db.all<{ back: string }>(
+      'SELECT back FROM cards WHERE deck_id = ? AND note_id != ? AND suspended = 0 ORDER BY id DESC LIMIT 40',
+      row.deck_id,
+      row.note_id,
+    )
+    for (const s of shuffle(siblings)) {
+      pushOption(plainText(s.back))
+      if (distractors.length >= 3) break
+    }
+  }
+
+  if (distractors.length < 3) {
+    const others = await db.all<{ back: string }>(
+      'SELECT back FROM cards WHERE deck_id != ? AND note_id != ? AND suspended = 0 ORDER BY id DESC LIMIT 40',
+      row.deck_id,
+      row.note_id,
+    )
+    for (const o of shuffle(others)) {
+      pushOption(plainText(o.back))
+      if (distractors.length >= 3) break
+    }
+  }
+
+  if (distractors.length === 0) return []
+  return shuffle([
+    { text: correctText, correct: true },
+    ...distractors.slice(0, 3).map((text) => ({ text, correct: false })),
+  ]).map((c, idx) => ({ id: String(idx), ...c }))
+}
 
 async function doneToday(db: DB, ids: number[], prevState: number, now: number): Promise<number> {
   const row = (await db.get<{ n: number }>(
@@ -80,6 +187,8 @@ export type StudyCard = {
   leech: boolean
   intervals: Record<Rating, string>
   kind: 'new' | 'learn' | 'review'
+  /** Multiple-choice options (shuffled), when available. */
+  choices: StudyChoice[]
   /** Where in a book this card came from. Shown only with the answer. */
   origin: { bookId: number | null; ord: number; start: number; passage: string; explanation: string } | null
 }
@@ -116,12 +225,13 @@ export async function next(db: DB, deckId: number, now = Date.now()): Promise<Ne
 }
 
 async function toStudyCard(db: DB, row: CardRow, now: number): Promise<StudyCard> {
-  const note = (await db.get<{ type: string; source: string; tags: string; css: string | null }>('SELECT type, source, tags, css FROM notes WHERE id = ?', row.note_id))!
+  const note = (await db.get<{ type: string; fields: string; source: string; tags: string; css: string | null }>('SELECT type, fields, source, tags, css FROM notes WHERE id = ?', row.note_id))!
   const { options } = await resolveOptions(db, row.deck_id)
   const p = await preview(options, JSON.parse(row.sched) as Sched, now)
-  const [deckName, origin] = await Promise.all([
+  const [deckName, origin, choices] = await Promise.all([
     fullName(db, row.deck_id),
     db.get<NonNullable<StudyCard['origin']>>('SELECT book_id AS "bookId", section_ord AS ord, start, passage, explanation FROM note_sources WHERE note_id = ?', row.note_id),
+    buildChoices(db, row, note.type, note.fields),
   ])
   return {
     id: row.id,
@@ -138,6 +248,7 @@ async function toStudyCard(db: DB, row: CardRow, now: number): Promise<StudyCard
     leech: !!row.leech,
     intervals: { 1: p[1].label, 2: p[2].label, 3: p[3].label, 4: p[4].label },
     kind: row.state === State.New ? 'new' : row.state === State.Review ? 'review' : 'learn',
+    choices,
     origin: origin ?? null,
   }
 }
