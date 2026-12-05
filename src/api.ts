@@ -153,15 +153,38 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   try {
     res = await fetch(path, { ...init, headers: typeof init?.body === 'string' ? { 'content-type': 'application/json' } : undefined })
   } catch {
-    throw new Error('The app is not responding. Check that it is still running.')
+    throw new Error('The app is not responding. Check your connection and try again.')
   }
   const data = await res.json().catch(() => ({}))
+  if (res.status === 401 && !path.startsWith('/api/auth/')) {
+    window.dispatchEvent(new Event('auth:required'))
+  }
   if (!res.ok) throw new Error((data as { error?: string }).error ?? 'That did not work.')
   return data as T
 }
 const body = (method: string, data: unknown): RequestInit => ({ method, body: JSON.stringify(data) })
 
+async function addBookFile(file: File): Promise<{ id: number; title: string; author: string; sections: number }> {
+  // Vercel caps serverless request bodies at 4.5 MB, so larger files go directly to Supabase Storage first.
+  if (file.size > 3.5 * 1024 * 1024) {
+    const prep = await call<{ direct: boolean; path?: string; signedUrl?: string }>('/api/books/upload-url', body('POST', { name: file.name }))
+    if (prep.direct && prep.signedUrl && prep.path) {
+      const put = await fetch(prep.signedUrl, {
+        method: 'PUT',
+        headers: { 'content-type': file.type || 'application/octet-stream' },
+        body: file,
+      })
+      if (!put.ok) throw new Error('Could not upload that book file.')
+      return call<{ id: number; title: string; author: string; sections: number }>('/api/books/from-storage', body('POST', { path: prep.path, name: file.name }))
+    }
+  }
+  return call<{ id: number; title: string; author: string; sections: number }>(`/api/books?name=${encodeURIComponent(file.name)}`, { method: 'POST', body: file })
+}
+
 export const api = {
+  authMe: () => call<{ authRequired: boolean; authenticated: boolean; email: string | null }>('/api/auth/me'),
+  login: (email: string, password: string) => call<{ ok: true; email: string }>('/api/auth/login', body('POST', { email, password })),
+  logout: () => call<{ ok: true }>('/api/auth/logout', { method: 'POST' }),
   decks: () => call<{ decks: DeckItem[]; studied: { cards: number; seconds: number } }>('/api/decks'),
   deck: (id: number) => call<DeckDetail>(`/api/decks/${id}`),
   createDeck: (name: string, parentId: number | null, extra?: { goal?: string; bookIds?: number[] }) => call<{ id: number }>('/api/decks', body('POST', { name, parentId, ...extra })),
@@ -183,7 +206,7 @@ export const api = {
   openBook: (id: number) => call<{ deckId: number }>(`/api/books/${id}/open`, { method: 'POST' }),
   book: (id: number) => call<BookDetail>(`/api/books/${id}`),
   section: (bookId: number, ord: number) => call<SectionText>(`/api/books/${bookId}/sections/${ord}`),
-  addBook: (file: File) => call<{ id: number; title: string; author: string; sections: number }>(`/api/books?name=${encodeURIComponent(file.name)}`, { method: 'POST', body: file }),
+  addBook: addBookFile,
   updateBook: (id: number, patch: { title?: string; author?: string }) => call<{ ok: true }>(`/api/books/${id}`, body('PATCH', patch)),
   deleteBook: (id: number) => call<{ ok: true }>(`/api/books/${id}`, { method: 'DELETE' }),
   learnNext: (deckId: number) => call<Idea>(`/api/learn/${deckId}/next`, { method: 'POST' }),

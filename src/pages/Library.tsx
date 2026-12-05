@@ -20,7 +20,7 @@ export function Library() {
       <div className="between">
         <div className="stack gap-4">
           <h1>Library</h1>
-          <p className="muted">Books you own. Their text stays on this Mac.</p>
+          <p className="muted">Books you own, kept private in your library.</p>
         </div>
         <Link className="btn primary" to="/library/add">
           Add a book

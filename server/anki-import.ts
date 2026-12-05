@@ -1,12 +1,15 @@
-import { DatabaseSync } from 'node:sqlite'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { DatabaseSync } from 'node:sqlite'
 import type { DB } from './db.ts'
 import { tx } from './db.ts'
 import { DEFAULT_OPTIONS } from './options.ts'
 import { newSched, reviewSched, State, type Sched } from './scheduler.ts'
 import { stripHtml } from './browse.ts'
+
+const require = createRequire(import.meta.url)
 
 export type AnkiLocation = { collection: string; media: string; profile: string }
 
@@ -130,18 +133,19 @@ type ACard = { id: number; nid: number; did: number; ord: number; type: number; 
  */
 export async function importAnki(db: DB, loc: { collection: string; media?: string }, mediaOut: string, now = Date.now()): Promise<ImportSummary> {
   if (!existsSync(loc.collection)) throw new Error('No Anki collection was found at that location.')
+  const { DatabaseSync: Sqlite } = require('node:sqlite') as { DatabaseSync: typeof DatabaseSync }
   const tmp = mkdtempSync(join(tmpdir(), 'anki-import-'))
   const copy = join(tmp, 'collection.anki2')
   copyFileSync(loc.collection, copy)
   for (const ext of ['-wal', '-shm']) if (existsSync(loc.collection + ext)) copyFileSync(loc.collection + ext, copy + ext)
   try {
     // Anki sorts names with its own rule, which stock SQLite cannot load. On the copy, swap it for the built-in one.
-    let a = new DatabaseSync(copy, { defensive: false } as never)
+    let a = new Sqlite(copy, { defensive: false } as never)
     a.exec('PRAGMA writable_schema = ON')
     a.prepare("UPDATE sqlite_master SET sql = replace(replace(sql, 'COLLATE unicase', 'COLLATE NOCASE'), 'collate unicase', 'collate nocase') WHERE sql LIKE '%unicase%'").run()
     a.exec('PRAGMA writable_schema = OFF')
     a.close()
-    a = new DatabaseSync(copy)
+    a = new Sqlite(copy)
     a.exec('REINDEX')
 
     const col = a.prepare('SELECT crt, ver FROM col').get() as { crt: number; ver: number }
@@ -175,7 +179,7 @@ export async function importAnki(db: DB, loc: { collection: string; media?: stri
     a.close()
 
     // Scheduling records are built before the write transaction because the scheduler is asynchronous.
-    const have = new Set((db.prepare('SELECT anki_id FROM cards WHERE anki_id IS NOT NULL').all() as { anki_id: number }[]).map((r) => r.anki_id))
+    const have = new Set((await db.all<{ anki_id: number }>('SELECT anki_id FROM cards WHERE anki_id IS NOT NULL')).map((r) => r.anki_id))
     const fresh = aCards.filter((c) => !have.has(c.id) && aNotes.has(c.nid))
     const scheds = new Map<number, { sched: Sched; state: number; due: number; interval: number }>()
     for (const c of fresh) {
@@ -191,29 +195,32 @@ export async function importAnki(db: DB, loc: { collection: string; media?: stri
       }
     }
 
-    const summary = tx(db, () => {
+    const summary = await tx(db, async (db) => {
       const usedDecks = new Set(fresh.map((c) => c.did))
       const deckMap = new Map<number, number>()
       let decksMade = 0
-      const ensure = (path: string[]): number => {
+      const ensure = async (path: string[]): Promise<number> => {
         let parent: number | null = null
         for (const part of path) {
-          const found = db.prepare('SELECT id FROM decks WHERE name = ? COLLATE NOCASE AND parent_id IS ?').get(part, parent) as { id: number } | undefined
+          const found: { id: number } | undefined =
+            parent === null
+              ? await db.get<{ id: number }>('SELECT id FROM decks WHERE LOWER(name) = LOWER(?) AND parent_id IS NULL', part)
+              : await db.get<{ id: number }>('SELECT id FROM decks WHERE LOWER(name) = LOWER(?) AND parent_id = ?', part, parent)
           if (found) parent = found.id
           else {
-            parent = Number(db.prepare("INSERT INTO decks(name, parent_id, origin, created_at) VALUES(?,?, 'anki', ?)").run(part, parent, now).lastInsertRowid)
+            parent = await db.insert("INSERT INTO decks(name, parent_id, origin, created_at) VALUES(?,?, 'anki', ?)", part, parent, now)
             decksMade++
           }
         }
         return parent as number
       }
-      for (const d of aDecks) if (usedDecks.has(d.id)) deckMap.set(d.id, ensure(d.name.split('\x1f')))
+      for (const d of aDecks) if (usedDecks.has(d.id)) deckMap.set(d.id, await ensure(d.name.split('\x1f')))
 
       const noteMap = new Map<number, number>()
-      for (const r of db.prepare('SELECT id, anki_id FROM notes WHERE anki_id IS NOT NULL').all() as { id: number; anki_id: number }[]) noteMap.set(r.anki_id, r.id)
+      for (const r of await db.all<{ id: number; anki_id: number }>('SELECT id, anki_id FROM notes WHERE anki_id IS NOT NULL')) noteMap.set(r.anki_id, r.id)
       const cardMap = new Map<number, number>()
       let notesMade = 0
-      let position = (db.prepare('SELECT COALESCE(MAX(position), 0) AS p FROM cards').get() as { p: number }).p
+      let position = (await db.get<{ p: number }>('SELECT COALESCE(MAX(position), 0) AS p FROM cards'))!.p
 
       for (const c of fresh) {
         const n = aNotes.get(c.nid) as ANote
@@ -232,16 +239,39 @@ export async function importAnki(db: DB, loc: { collection: string; media?: stri
 
         let noteId = noteMap.get(n.id)
         if (!noteId) {
-          noteId = Number(db.prepare("INSERT INTO notes(type, fields, source, tags, css, anki_id, created_at, updated_at) VALUES('anki', ?, '', ?, ?, ?, ?, ?)").run(JSON.stringify(fields), n.tags.trim(), nt.css, n.id, n.id, now).lastInsertRowid)
+          noteId = await db.insert(
+            "INSERT INTO notes(type, fields, source, tags, css, anki_id, created_at, updated_at) VALUES('anki', ?, '', ?, ?, ?, ?, ?)",
+            JSON.stringify(fields),
+            n.tags.trim(),
+            nt.css,
+            n.id,
+            n.id,
+            now,
+          )
           noteMap.set(n.id, noteId)
           notesMade++
         }
         const s = scheds.get(c.id)!
         const suspended = c.queue === -1 ? 1 : 0
-        const res = db
-          .prepare('INSERT INTO cards(note_id, deck_id, ord, front, back, state, due, interval, reps, lapses, sched, position, suspended, anki_id, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-          .run(noteId, deckMap.get(c.did) as number, c.ord, front, back, s.state, s.due, s.interval, s.state === State.New ? 0 : c.reps, s.state === State.New ? 0 : c.lapses, JSON.stringify(s.sched), ++position, suspended, c.id, c.id)
-        cardMap.set(c.id, Number(res.lastInsertRowid))
+        const cardId = await db.insert(
+          'INSERT INTO cards(note_id, deck_id, ord, front, back, state, due, interval, reps, lapses, sched, position, suspended, anki_id, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+          noteId,
+          deckMap.get(c.did) as number,
+          c.ord,
+          front,
+          back,
+          s.state,
+          s.due,
+          s.interval,
+          s.state === State.New ? 0 : c.reps,
+          s.state === State.New ? 0 : c.lapses,
+          JSON.stringify(s.sched),
+          ++position,
+          suspended,
+          c.id,
+          c.id,
+        )
+        cardMap.set(c.id, cardId)
       }
 
       // Past reviews come along so Stats has your history. They cannot be undone from here.
@@ -250,7 +280,7 @@ export async function importAnki(db: DB, loc: { collection: string; media?: stri
         const cardId = cardMap.get(r.cid)
         if (!cardId || r.ease < 1 || r.ease > 4) continue
         const prevState = r.type === 1 ? State.Review : r.type === 2 ? State.Relearning : State.Learning
-        db.prepare('INSERT INTO revlog(card_id, rating, prev_state, prev, review_at, duration_ms, new_interval, imported) VALUES(?,?,?,NULL,?,?,?,1)').run(cardId, r.ease, prevState, r.id, r.time, r.ivl > 0 ? r.ivl : 0)
+        await db.run('INSERT INTO revlog(card_id, rating, prev_state, prev, review_at, duration_ms, new_interval, imported) VALUES(?,?,?,NULL,?,?,?,1)', cardId, r.ease, prevState, r.id, r.time, r.ivl > 0 ? r.ivl : 0)
         reviews++
       }
       return { decks: decksMade, notes: notesMade, cards: cardMap.size, alreadyHad: aCards.length - fresh.length, media: 0, reviews }

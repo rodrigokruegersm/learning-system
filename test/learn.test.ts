@@ -58,9 +58,9 @@ const grade = {
 
 async function setup() {
   const db = openDb(':memory:')
-  const deck = createDeck(db, 'Copywriting')
-  const book = saveBook(db, await parseBook('selling.epub', epub()))
-  setDeckBooks(db, deck, [book])
+  const deck = await createDeck(db, 'Copywriting')
+  const book = await saveBook(db, await parseBook('selling.epub', epub()))
+  await setDeckBooks(db, deck, [book])
   return { db, deck, book }
 }
 
@@ -84,15 +84,15 @@ describe('books', () => {
     expect(p.sections.map((s) => s.title)).toEqual(['One', 'Two'])
   })
   it('turns markup into paragraphs', () => {
-    expect(htmlToText('<body><p>A &amp; B</p><script>x()</script><p>C&#8217;s</p></body>')).toBe('A & B\n\nC’s')
+    expect(htmlToText('<body><p>A &amp; B</p><script>x()</script><p>C&#8217;s</p></body>')).toBe('A & B\n\nC\u2019s')
   })
 })
 
 describe('finding the passage', () => {
   it('matches anchors despite quote and spacing differences', () => {
-    const text = 'Before. “Ads  sell,” he said —\nand nothing else matters to the owner. After.'
+    const text = 'Before. \u201cAds  sell,\u201d he said \u2014\nand nothing else matters to the owner. After.'
     const span = locate(text, '"Ads sell," he said -', 'matters to the owner.')!
-    expect(text.slice(span[0], span[1])).toBe('“Ads  sell,” he said —\nand nothing else matters to the owner.')
+    expect(text.slice(span[0], span[1])).toBe('\u201cAds  sell,\u201d he said \u2014\nand nothing else matters to the owner.')
     expect(locate(text, 'words that are not there', 'matters to the owner.')).toBeNull()
   })
   it('cuts long sections at a paragraph', () => {
@@ -104,7 +104,7 @@ describe('finding the passage', () => {
 })
 
 describe('learning an idea', () => {
-  it('goes from guess to cards, showing only the author’s words', async () => {
+  it('goes from guess to cards, showing only the author\u2019s words', async () => {
     const { db, deck } = await setup()
     const tutor = fakeTutor([pick, { gap: 'You judged by attention. What does the author judge by?' }, grade])
     let idea = await nextIdea(db, tutor, deck)
@@ -119,18 +119,18 @@ describe('learning an idea', () => {
     expect(idea.gap).toContain('attention')
     expect((await lockGuess(db, tutor, idea.id, 'A different guess')).guess).toBe('Run the clever one.')
 
-    idea = await explain(db, tutor, idea.id, 'Um anúncio é um vendedor; eu julgo pelo que ele vende.', 'Marca.')
+    idea = await explain(db, tutor, idea.id, 'Um an\u00fancio \u00e9 um vendedor; eu julgo pelo que ele vende.', 'Marca.')
     expect(idea.feedback!.verdict).toBe('partly')
     expect(idea.feedback!.cards.map((c) => c.type)).toEqual(['basic', 'cloze', 'case']) // capped at three; the empty cloze is dropped
     expect(tutor.prompts[2]).toContain('1. An ad is a salesman')
 
     const res = await finish(db, idea.id, idea.feedback!.cards.slice(0, 2))
     expect(res.added).toBe(2)
-    const cards = db.prepare('SELECT c.front, n.source, n.tags FROM cards c JOIN notes n ON n.id = c.note_id WHERE c.deck_id = ?').all(deck) as { front: string; source: string; tags: string }[]
+    const cards = await db.all<{ front: string; source: string; tags: string }>('SELECT c.front, n.source, n.tags FROM cards c JOIN notes n ON n.id = c.note_id WHERE c.deck_id = ?', deck)
     expect(cards).toHaveLength(2)
     expect(cards[0].source).toBe('Selling in Print, 1. Just Salesmanship')
     expect(cards[1].front).toContain('[...]')
-    const state = learnState(db, deck)
+    const state = await learnState(db, deck)
     expect(state.openIdeaId).toBeNull()
     expect(state.doneToday).toBe(1)
     expect(state.ideas[0].title).toBe('Ads are judged by sales')
@@ -141,14 +141,14 @@ describe('learning an idea', () => {
     const { db, deck } = await setup()
     const tutor = fakeTutor([{ ...pick, passage_start: 'This sentence is not in the book at all.' }])
     await expect(nextIdea(db, tutor, deck)).rejects.toThrow(/end of the books/)
-    expect(learnState(db, deck).hasMore).toBe(false)
+    expect((await learnState(db, deck)).hasMore).toBe(false)
   })
 
   it('continues after the last passage and tells the tutor what is already known', async () => {
     const { db, deck } = await setup()
     const tutor = fakeTutor([pick, { ...pick, skip: true }])
     const idea = await nextIdea(db, tutor, deck)
-    skipIdea(db, idea.id)
+    await skipIdea(db, idea.id)
     await expect(nextIdea(db, tutor, deck)).rejects.toThrow(/end of the books/)
     expect(tutor.prompts[1]).toContain('Already learned: Ads are judged by sales')
     expect(tutor.prompts[1]).not.toContain('Advertising is salesmanship in print')

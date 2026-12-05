@@ -10,7 +10,7 @@ export type Parsed = { title: string; author: string; format: 'epub' | 'pdf' | '
 
 const LOCKED = 'This file is locked by the store it came from, and this app does not unlock books. Use a copy without a lock, your exported notes, or the paper edition.'
 
-const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', mdash: '—', ndash: '–', hellip: '…', lsquo: '‘', rsquo: '’', ldquo: '“', rdquo: '”', copy: '©' }
+const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', mdash: '\u2014', ndash: '\u2013', hellip: '\u2026', lsquo: '\u2018', rsquo: '\u2019', ldquo: '\u201c', rdquo: '\u201d', copy: '\u00a9' }
 
 function decodeEntities(s: string): string {
   return s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (all, e: string) => {
@@ -36,7 +36,7 @@ export function htmlToText(html: string): string {
 function tidy(text: string): string {
   return text
     .replace(/\r/g, '')
-    .replace(/[ \t ]+/g, ' ')
+    .replace(/[ \t\u00a0]+/g, ' ')
     .replace(/ *\n */g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
@@ -126,7 +126,7 @@ async function parsePdf(bytes: Uint8Array): Promise<Parsed> {
   const sections: Section[] = []
   for (let i = 0; i < clean.length; i += 10) {
     const text = clean.slice(i, i + 10).filter(Boolean).join('\n\n')
-    if (text.length >= 200) sections.push({ title: clean.length - i === 1 ? `Page ${i + 1}` : `Pages ${i + 1}–${Math.min(i + 10, clean.length)}`, text })
+    if (text.length >= 200) sections.push({ title: clean.length - i === 1 ? `Page ${i + 1}` : `Pages ${i + 1}\u2013${Math.min(i + 10, clean.length)}`, text })
   }
   return { title, author, format: 'pdf', sections }
 }
@@ -173,24 +173,27 @@ export function nameParts(titles: string[]): string[] {
   })
 }
 
-export function saveBook(db: DB, p: Parsed, now = Date.now()): number {
-  return tx(db, () => {
+export async function saveBook(db: DB, p: Parsed, now = Date.now()): Promise<number> {
+  return tx(db, async (db) => {
     const chars = p.sections.reduce((a, s) => a + s.text.length, 0)
-    const id = Number(db.prepare('INSERT INTO books(title, author, format, chars, created_at) VALUES(?,?,?,?,?)').run(p.title, p.author, p.format, chars, now).lastInsertRowid)
-    const ins = db.prepare('INSERT INTO sections(book_id, ord, title, text) VALUES(?,?,?,?)')
+    const id = await db.insert('INSERT INTO books(title, author, format, chars, created_at) VALUES(?,?,?,?,?)', p.title, p.author, p.format, chars, now)
     const titles = nameParts(p.sections.map((s) => s.title))
-    p.sections.forEach((s, i) => ins.run(id, i, titles[i], s.text))
+    for (let i = 0; i < p.sections.length; i++) {
+      await db.run('INSERT INTO sections(book_id, ord, title, text) VALUES(?,?,?,?)', id, i, titles[i], p.sections[i].text)
+    }
     return id
   })
 }
 
 export type BookRow = { id: number; title: string; author: string; format: string; chars: number; created_at: number }
 
-export function listBooks(db: DB) {
-  const books = db.prepare('SELECT * FROM books ORDER BY title COLLATE NOCASE').all() as BookRow[]
-  const counts = db.prepare('SELECT book_id, COUNT(*) AS n FROM sections GROUP BY book_id').all() as { book_id: number; n: number }[]
-  const links = db.prepare('SELECT db.book_id, d.id, d.name FROM deck_books db JOIN decks d ON d.id = db.deck_id ORDER BY d.name').all() as { book_id: number; id: number; name: string }[]
-  const started = db.prepare('SELECT book_id, step FROM orientations ORDER BY created_at').all() as { book_id: number; step: string }[]
+export async function listBooks(db: DB) {
+  const [books, counts, links, started] = await Promise.all([
+    db.all<BookRow>('SELECT * FROM books ORDER BY LOWER(title), title'),
+    db.all<{ book_id: number; n: number }>('SELECT book_id, COUNT(*) AS n FROM sections GROUP BY book_id'),
+    db.all<{ book_id: number; id: number; name: string }>('SELECT db.book_id, d.id, d.name FROM deck_books db JOIN decks d ON d.id = db.deck_id ORDER BY LOWER(d.name), d.name'),
+    db.all<{ book_id: number; step: string }>('SELECT book_id, step FROM orientations ORDER BY created_at'),
+  ])
   return books.map((b) => ({
     id: b.id,
     title: b.title,
@@ -209,33 +212,36 @@ function stageOf(steps: string[]): 'new' | 'starting' | 'reading' {
 }
 
 /** The deck to open a book in: where it was started, else where it is linked, else one made for it. */
-export function bookDeck(db: DB, bookId: number): number {
-  const book = db.prepare('SELECT title FROM books WHERE id = ?').get(bookId) as { title: string } | undefined
+export async function bookDeck(db: DB, bookId: number): Promise<number> {
+  const book = await db.get<{ title: string }>('SELECT title FROM books WHERE id = ?', bookId)
   if (!book) throw new Error('That book is not in the library.')
-  const row = db
-    .prepare("SELECT l.deck_id AS id FROM deck_books l LEFT JOIN orientations o ON o.deck_id = l.deck_id AND o.book_id = l.book_id WHERE l.book_id = ? ORDER BY o.id IS NULL, o.step <> 'done', l.linked_at LIMIT 1")
-    .get(bookId) as { id: number } | undefined
+  const row = await db.get<{ id: number }>(
+    "SELECT l.deck_id AS id FROM deck_books l LEFT JOIN orientations o ON o.deck_id = l.deck_id AND o.book_id = l.book_id WHERE l.book_id = ? ORDER BY CASE WHEN o.id IS NULL THEN 1 ELSE 0 END, CASE WHEN o.step <> 'done' THEN 1 ELSE 0 END, l.linked_at LIMIT 1",
+    bookId,
+  )
   if (row) return row.id
-  const deckId = createDeck(db, book.title)
-  setDeckBooks(db, deckId, [bookId])
+  const deckId = await createDeck(db, book.title)
+  await setDeckBooks(db, deckId, [bookId])
   return deckId
 }
 
 /** Replace the set of books linked to a deck, keeping the reading position of those that stay. */
-export function setDeckBooks(db: DB, deckId: number, bookIds: number[], now = Date.now()) {
+export async function setDeckBooks(db: DB, deckId: number, bookIds: number[], now = Date.now()): Promise<void> {
   const want = [...new Set(bookIds)]
-  for (const id of want) if (!db.prepare('SELECT 1 FROM books WHERE id = ?').get(id)) throw new Error('One of those books is no longer in the library.')
-  tx(db, () => {
-    const have = (db.prepare('SELECT book_id FROM deck_books WHERE deck_id = ?').all(deckId) as { book_id: number }[]).map((r) => r.book_id)
-    for (const id of have) if (!want.includes(id)) db.prepare('DELETE FROM deck_books WHERE deck_id = ? AND book_id = ?').run(deckId, id)
-    want.forEach((id, i) => {
-      if (!have.includes(id)) db.prepare('INSERT INTO deck_books(deck_id, book_id, linked_at) VALUES(?,?,?)').run(deckId, id, now + i)
-    })
+  for (const id of want) if (!(await db.get('SELECT 1 FROM books WHERE id = ?', id))) throw new Error('One of those books is no longer in the library.')
+  await tx(db, async (db) => {
+    const have = (await db.all<{ book_id: number }>('SELECT book_id FROM deck_books WHERE deck_id = ?', deckId)).map((r) => r.book_id)
+    for (const id of have) if (!want.includes(id)) await db.run('DELETE FROM deck_books WHERE deck_id = ? AND book_id = ?', deckId, id)
+    for (let i = 0; i < want.length; i++) {
+      const id = want[i]
+      if (!have.includes(id)) await db.run('INSERT INTO deck_books(deck_id, book_id, linked_at) VALUES(?,?,?)', deckId, id, now + i)
+    }
   })
 }
 
-export function deckBooks(db: DB, deckId: number) {
-  return db
-    .prepare('SELECT b.id, b.title, b.author, db.cursor_ord, db.cursor_char, (SELECT COUNT(*) FROM sections s WHERE s.book_id = b.id) AS sections FROM deck_books db JOIN books b ON b.id = db.book_id WHERE db.deck_id = ? ORDER BY db.linked_at')
-    .all(deckId) as { id: number; title: string; author: string; cursor_ord: number; cursor_char: number; sections: number }[]
+export async function deckBooks(db: DB, deckId: number) {
+  return db.all<{ id: number; title: string; author: string; cursor_ord: number; cursor_char: number; sections: number }>(
+    'SELECT b.id, b.title, b.author, db.cursor_ord, db.cursor_char, (SELECT COUNT(*) FROM sections s WHERE s.book_id = b.id) AS sections FROM deck_books db JOIN books b ON b.id = db.book_id WHERE db.deck_id = ? ORDER BY db.linked_at',
+    deckId,
+  )
 }

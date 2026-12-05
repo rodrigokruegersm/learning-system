@@ -1,10 +1,12 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod'
 import type { DB } from './db.ts'
 import type { Draw } from './draw.ts'
 import { DATA_RULE } from './learn.ts'
 import { paragraphs } from '../src/paragraphs.ts'
+import type { FileStore } from './storage.ts'
 import { svgLayoutProblems, svgProblems } from './svg.ts'
 import type { Tutor } from './tutor.ts'
 
@@ -38,16 +40,16 @@ export type MarkRow = {
   reply_to: number | null
   created_at: number
 }
-type Ctx = { db: DB; tutor: Tutor; draw: Draw | null; dir: string }
+type Ctx = { db: DB; tutor: Tutor; draw: Draw | null; store: FileStore }
 type Sec = { title: string; text: string; book: string; author: string }
 
-function section(db: DB, bookId: number, ord: number): Sec {
-  const s = db.prepare('SELECT s.title, s.text, b.title AS book, b.author FROM sections s JOIN books b ON b.id = s.book_id WHERE s.book_id = ? AND s.ord = ?').get(bookId, ord) as Sec | undefined
+async function section(db: DB, bookId: number, ord: number): Promise<Sec> {
+  const s = await db.get<Sec>('SELECT s.title, s.text, b.title AS book, b.author FROM sections s JOIN books b ON b.id = s.book_id WHERE s.book_id = ? AND s.ord = ?', bookId, ord)
   if (!s) throw new Error('That part of the book does not exist.')
   return s
 }
-export function getMark(db: DB, id: number): MarkRow {
-  const m = db.prepare('SELECT * FROM marks WHERE id = ?').get(id) as MarkRow | undefined
+export async function getMark(db: DB, id: number): Promise<MarkRow> {
+  const m = await db.get<MarkRow>('SELECT * FROM marks WHERE id = ?', id)
   if (!m) throw new Error('That mark no longer exists.')
   return m
 }
@@ -62,9 +64,9 @@ function cleanStroke(s: unknown): Stroke {
 }
 
 /** How many review cards came from the words this mark covers. By place, so it survives undo and recolouring. */
-function cardsOn(db: DB, m: MarkRow): number {
+async function cardsOn(db: DB, m: MarkRow): Promise<number> {
   if (m.kind === 'ink') return 0
-  return (db.prepare('SELECT COUNT(*) AS n FROM note_sources WHERE book_id = ? AND section_ord = ? AND start < ? AND end > ?').get(m.book_id, m.section_ord, m.end, m.start) as { n: number }).n
+  return (await db.get<{ n: number }>('SELECT COUNT(*) AS n FROM note_sources WHERE book_id = ? AND section_ord = ? AND start < ? AND "end" > ?', m.book_id, m.section_ord, m.end, m.start))!.n
 }
 
 export function markView(m: MarkRow, cards = 0) {
@@ -93,16 +95,31 @@ export function markView(m: MarkRow, cards = 0) {
   }
 }
 
-export function sectionMarks(db: DB, bookId: number, ord: number) {
-  return (db.prepare('SELECT * FROM marks WHERE book_id = ? AND section_ord = ? ORDER BY id').all(bookId, ord) as MarkRow[]).map((m) => markView(m, cardsOn(db, m)))
+export async function sectionMarks(db: DB, bookId: number, ord: number) {
+  const rows = await db.all<MarkRow>('SELECT * FROM marks WHERE book_id = ? AND section_ord = ? ORDER BY id', bookId, ord)
+  return Promise.all(rows.map(async (m) => markView(m, await cardsOn(db, m))))
 }
 
 type New = Partial<Pick<MarkRow, 'start' | 'end' | 'quote' | 'color' | 'body' | 'title' | 'by' | 'what' | 'ask' | 'status' | 'anchor' | 'stroke'>> & Pick<MarkRow, 'book_id' | 'section_ord' | 'kind'>
-function insert(db: DB, m: New, now = Date.now()): number {
-  return Number(
-    db
-      .prepare('INSERT INTO marks(book_id, section_ord, kind, start, end, quote, color, body, title, by, what, ask, status, anchor, stroke, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-      .run(m.book_id, m.section_ord, m.kind, m.start ?? 0, m.end ?? 0, m.quote ?? '', m.color ?? 'yellow', m.body ?? '', m.title ?? '', m.by ?? 'me', m.what ?? '', m.ask ?? '', m.status ?? 'ready', m.anchor ?? '', m.stroke ?? '', now).lastInsertRowid,
+async function insert(db: DB, m: New, now = Date.now()): Promise<number> {
+  return db.insert(
+    'INSERT INTO marks(book_id, section_ord, kind, start, "end", quote, color, body, title, by, what, ask, status, anchor, stroke, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+    m.book_id,
+    m.section_ord,
+    m.kind,
+    m.start ?? 0,
+    m.end ?? 0,
+    m.quote ?? '',
+    m.color ?? 'yellow',
+    m.body ?? '',
+    m.title ?? '',
+    m.by ?? 'me',
+    m.what ?? '',
+    m.ask ?? '',
+    m.status ?? 'ready',
+    m.anchor ?? '',
+    m.stroke ?? '',
+    now,
   )
 }
 
@@ -113,34 +130,45 @@ function span(text: string, start: unknown, end: unknown): [number, number] {
   return [a, b]
 }
 
-export function addHighlight(db: DB, input: { bookId: number; ord: number; start: number; end: number; color?: string; body?: string }) {
-  const sec = section(db, input.bookId, input.ord)
+export async function addHighlight(db: DB, input: { bookId: number; ord: number; start: number; end: number; color?: string; body?: string }) {
+  const sec = await section(db, input.bookId, input.ord)
   const [a, b] = span(sec.text, input.start, input.end)
-  return markView(getMark(db, insert(db, { book_id: input.bookId, section_ord: input.ord, kind: 'highlight', start: a, end: b, quote: sec.text.slice(a, b), color: color(input.color), body: String(input.body ?? '').trim().slice(0, 4000) })))
+  const id = await insert(db, {
+    book_id: input.bookId,
+    section_ord: input.ord,
+    kind: 'highlight',
+    start: a,
+    end: b,
+    quote: sec.text.slice(a, b),
+    color: color(input.color),
+    body: String(input.body ?? '').trim().slice(0, 4000),
+  })
+  return markView(await getMark(db, id))
 }
 
 /** `anchor` is the paragraph ("p:12") a stroke belongs to, so it moves with it. */
-export function addInk(db: DB, input: { bookId: number; ord: number; anchor: string; stroke: unknown }) {
-  section(db, input.bookId, input.ord)
+export async function addInk(db: DB, input: { bookId: number; ord: number; anchor: string; stroke: unknown }) {
+  await section(db, input.bookId, input.ord)
   if (!/^p:\d+$/.test(input.anchor)) throw new Error('That stroke is not on the page.')
   const s = cleanStroke(input.stroke)
-  return markView(getMark(db, insert(db, { book_id: input.bookId, section_ord: input.ord, kind: 'ink', color: s.color, anchor: input.anchor, stroke: JSON.stringify(s) })))
+  const id = await insert(db, { book_id: input.bookId, section_ord: input.ord, kind: 'ink', color: s.color, anchor: input.anchor, stroke: JSON.stringify(s) })
+  return markView(await getMark(db, id))
 }
 
-export function updateMark(db: DB, id: number, patch: { color?: string; body?: string }) {
-  const m = getMark(db, id)
+export async function updateMark(db: DB, id: number, patch: { color?: string; body?: string }) {
+  const m = await getMark(db, id)
   // A note the reader rewrites becomes theirs.
   const body = patch.body === undefined ? m.body : patch.body.trim().slice(0, 4000)
   const by = m.kind === 'highlight' && body !== m.body ? 'me' : m.by
-  db.prepare('UPDATE marks SET color = ?, body = ?, by = ? WHERE id = ?').run(patch.color === undefined ? m.color : color(patch.color), body, by, id)
-  const after = getMark(db, id)
-  return markView(after, cardsOn(db, after))
+  await db.run('UPDATE marks SET color = ?, body = ?, by = ? WHERE id = ?', patch.color === undefined ? m.color : color(patch.color), body, by, id)
+  const after = await getMark(db, id)
+  return markView(after, await cardsOn(db, after))
 }
 
-export function deleteMark({ db, dir }: Pick<Ctx, 'db' | 'dir'>, id: number) {
-  const m = getMark(db, id)
-  if (m.file) rmSync(join(dir, m.file), { force: true })
-  db.prepare('DELETE FROM marks WHERE id = ?').run(id)
+export async function deleteMark({ db, store }: Pick<Ctx, 'db' | 'store'>, id: number): Promise<void> {
+  const m = await getMark(db, id)
+  if (m.file) await store.deleteVisual(m.file)
+  await db.run('DELETE FROM marks WHERE id = ?', id)
 }
 
 // ---- AI ----
@@ -165,7 +193,7 @@ Return:
 Rules for the svg:
 - viewBox="0 0 900 H" with H between 320 and 620. No width or height attributes. Keep everything at least 24 inside the edges.
 - White background is already there. Line work in #111113, stroke-width 2 to 3, round caps and joins. One accent, #1f5fd0, used for the one thing that matters most. Light fills only: #f4f4f5 or #eaf1fd. No gradients, shadows, or rounded card grids.
-- Text: font-family="Helvetica Neue, Arial, sans-serif", font-size 18 to 26, fill #111113 or #4b4b52, at most five words per label and at most twelve labels. Give every label its own clear space: no text may touch a line, a shape it does not belong to, or other text. Estimate width as 0.55 × font-size × characters.
+- Text: font-family="Helvetica Neue, Arial, sans-serif", font-size 18 to 26, fill #111113 or #4b4b52, at most five words per label and at most twelve labels. Give every label its own clear space: no text may touch a line, a shape it does not belong to, or other text. Estimate width as 0.55 \u00d7 font-size \u00d7 characters.
 - Do not use transform on text. No script, image, use, foreignObject, style imports, links or animation.
 - Be faithful to the passage: show only what it says. Labels in the language of the reader's request; with no request, the language of the passage.
 
@@ -187,11 +215,15 @@ const Diagram = z.object({ title: z.string(), alt: z.string(), svg: z.string() }
 const Scene = z.object({ title: z.string(), alt: z.string(), scene: z.string() })
 
 /** The passage, the request, and what came before when the reader is asking for a change. */
-function brief(ctx: Ctx, sec: Sec, m: MarkRow): string {
-  const parts = [`Book: ${sec.book}${sec.author ? ` by ${sec.author}` : ''}\nChapter: ${sec.title}`, `The passage the reader selected:\n<passage>\n${m.quote}\n</passage>`, `What stands around it, for context only:\n<excerpt>\n${sec.text.slice(Math.max(0, m.start - AROUND), m.end + AROUND)}\n</excerpt>`]
-  const before = m.reply_to ? (ctx.db.prepare('SELECT * FROM marks WHERE id = ?').get(m.reply_to) as MarkRow | undefined) : undefined
+async function brief(ctx: Ctx, sec: Sec, m: MarkRow): Promise<string> {
+  const parts = [
+    `Book: ${sec.book}${sec.author ? ` by ${sec.author}` : ''}\nChapter: ${sec.title}`,
+    `The passage the reader selected:\n<passage>\n${m.quote}\n</passage>`,
+    `What stands around it, for context only:\n<excerpt>\n${sec.text.slice(Math.max(0, m.start - AROUND), m.end + AROUND)}\n</excerpt>`,
+  ]
+  const before = m.reply_to ? await ctx.db.get<MarkRow>('SELECT * FROM marks WHERE id = ?', m.reply_to) : undefined
   if (before) {
-    const svg = before.what === 'diagram' && m.what === 'diagram' && before.file && existsSync(join(ctx.dir, before.file)) ? readFileSync(join(ctx.dir, before.file), 'utf8') : ''
+    const svg = before.what === 'diagram' && m.what === 'diagram' && before.file ? ((await ctx.store.getVisualText(before.file)) ?? '') : ''
     parts.push(`Before this they asked: <learner>${before.ask || '(no request)'}</learner>\nand got:\n${[before.title, before.body, before.scene, svg].filter(Boolean).join('\n')}\nThe request below follows on from that. Keep what they did not ask to change.`)
   }
   parts.push(`<learner>\n${m.ask || '(no request)'}\n</learner>`)
@@ -199,55 +231,72 @@ function brief(ctx: Ctx, sec: Sec, m: MarkRow): string {
 }
 
 /** Put the placeholder beside the passage at once. `runJob` does the work. Nothing is made unless the reader asks. */
-export function askAi(ctx: Ctx, input: { bookId: number; ord: number; what: AiWhat; start: number; end: number; ask?: string; replyTo?: number }): { id: number } {
+export async function askAi(ctx: Ctx, input: { bookId: number; ord: number; what: AiWhat; start: number; end: number; ask?: string; replyTo?: number }): Promise<{ id: number }> {
   const { db } = ctx
-  const sec = section(db, input.bookId, input.ord)
+  const sec = await section(db, input.bookId, input.ord)
   if (!['answer', 'diagram', 'picture'].includes(input.what)) throw new Error('The tutor cannot do that.')
-  if (input.what === 'picture' && !ctx.draw) throw new Error('Images need Codex installed and signed in on this Mac.')
+  if (input.what === 'picture' && !ctx.draw) throw new Error('Images are not enabled on this server.')
   const [a, b] = span(sec.text, input.start, input.end)
-  const before = input.replyTo ? getMark(db, input.replyTo) : null
-  const id = insert(db, { book_id: input.bookId, section_ord: input.ord, kind: input.what === 'answer' ? 'highlight' : 'visual', start: a, end: b, quote: sec.text.slice(a, b), color: 'ai', by: 'ai', what: input.what, ask: String(input.ask ?? '').trim().slice(0, 2000), status: 'working' })
-  if (before && before.by === 'ai') db.prepare('UPDATE marks SET reply_to = ? WHERE id = ?').run(before.id, id)
+  const before = input.replyTo ? await getMark(db, input.replyTo) : null
+  const id = await insert(db, {
+    book_id: input.bookId,
+    section_ord: input.ord,
+    kind: input.what === 'answer' ? 'highlight' : 'visual',
+    start: a,
+    end: b,
+    quote: sec.text.slice(a, b),
+    color: 'ai',
+    by: 'ai',
+    what: input.what,
+    ask: String(input.ask ?? '').trim().slice(0, 2000),
+    status: 'working',
+  })
+  if (before && before.by === 'ai') await db.run('UPDATE marks SET reply_to = ? WHERE id = ?', before.id, id)
   return { id }
 }
 
-export function retryJob(db: DB, id: number) {
-  const m = getMark(db, id)
+export async function retryJob(db: DB, id: number): Promise<void> {
+  const m = await getMark(db, id)
   if (m.status !== 'failed') throw new Error('There is nothing to try again.')
-  db.prepare("UPDATE marks SET status = 'working', error = '' WHERE id = ?").run(id)
+  await db.run("UPDATE marks SET status = 'working', error = '' WHERE id = ?", id)
 }
 
 /** Work that was running when the app was closed can only be tried again. */
-export function failStale(db: DB) {
-  db.prepare("UPDATE marks SET status = 'failed', error = 'The app was closed before this was finished.' WHERE status = 'working'").run()
+export async function failStale(db: DB): Promise<void> {
+  await db.run("UPDATE marks SET status = 'failed', error = 'The app was closed before this was finished.' WHERE status = 'working'")
 }
 
 export async function runJob(ctx: Ctx, id: number): Promise<void> {
-  const { db, tutor } = ctx
-  const alive = () => !!db.prepare('SELECT 1 FROM marks WHERE id = ?').get(id)
+  const { db, tutor, store } = ctx
+  const alive = async () => !!(await db.get('SELECT 1 FROM marks WHERE id = ?', id))
   try {
-    const m = getMark(db, id)
-    const sec = section(db, m.book_id, m.section_ord)
-    const prompt = brief(ctx, sec, m)
+    const m = await getMark(db, id)
+    const sec = await section(db, m.book_id, m.section_ord)
+    const prompt = await brief(ctx, sec, m)
     if (m.what === 'answer') {
       const r = await tutor.ask({ system: ANSWER_SYSTEM, schema: Explained, prompt })
-      db.prepare("UPDATE marks SET body = ?, status = 'ready' WHERE id = ?").run(r.note.trim(), id)
+      await db.run("UPDATE marks SET body = ?, status = 'ready' WHERE id = ?", r.note.trim(), id)
     } else if (m.what === 'diagram') {
       const r = await diagram(tutor, prompt)
-      if (!alive()) return
-      mkdirSync(ctx.dir, { recursive: true })
+      if (!(await alive())) return
       const file = `${id}.svg`
-      writeFileSync(join(ctx.dir, file), r.svg)
-      db.prepare("UPDATE marks SET title = ?, body = ?, file = ?, status = 'ready' WHERE id = ?").run(r.title.trim(), r.alt.trim(), file, id)
+      await store.putVisual(file, r.svg, 'image/svg+xml')
+      await db.run("UPDATE marks SET title = ?, body = ?, file = ?, status = 'ready' WHERE id = ?", r.title.trim(), r.alt.trim(), file, id)
     } else {
       const r = await tutor.ask({ system: SCENE_SYSTEM, schema: Scene, prompt, timeoutMs: LONG_CALL })
-      db.prepare('UPDATE marks SET title = ?, body = ?, scene = ? WHERE id = ?').run(r.title.trim(), r.alt.trim(), r.scene.trim(), id)
-      const file = await ctx.draw!(r.scene.trim(), ctx.dir, String(id))
-      if (!alive()) return rmSync(join(ctx.dir, file), { force: true })
-      db.prepare("UPDATE marks SET file = ?, status = 'ready' WHERE id = ?").run(file, id)
+      await db.run('UPDATE marks SET title = ?, body = ?, scene = ? WHERE id = ?', r.title.trim(), r.alt.trim(), r.scene.trim(), id)
+      const tmp = mkdtempSync(join(tmpdir(), 'learning-draw-'))
+      try {
+        const file = await ctx.draw!(r.scene.trim(), tmp, String(id))
+        if (!(await alive())) return
+        await store.putVisual(file, readFileSync(join(tmp, file)))
+        await db.run("UPDATE marks SET file = ?, status = 'ready' WHERE id = ?", file, id)
+      } finally {
+        rmSync(tmp, { recursive: true, force: true })
+      }
     }
   } catch (e) {
-    db.prepare("UPDATE marks SET status = 'failed', error = ? WHERE id = ?").run((e as Error).message, id)
+    await db.run("UPDATE marks SET status = 'failed', error = ? WHERE id = ?", (e as Error).message, id)
   }
 }
 
@@ -263,7 +312,12 @@ async function diagram(tutor: Tutor, prompt: string) {
   r = { ...r, svg: tidy(r.svg) }
   const wrong = [...svgProblems(r.svg), ...svgLayoutProblems(r.svg)]
   if (!wrong.length) return r
-  const again = await tutor.ask({ system: DIAGRAM_SYSTEM, schema: Diagram, prompt: `${prompt}\n\nYour last attempt has problems. Fix them and return the whole diagram again.\n${wrong.map((w) => `- ${w}`).join('\n')}\n\n${r.svg}`, timeoutMs: LONG_CALL })
+  const again = await tutor.ask({
+    system: DIAGRAM_SYSTEM,
+    schema: Diagram,
+    prompt: `${prompt}\n\nYour last attempt has problems. Fix them and return the whole diagram again.\n${wrong.map((w) => `- ${w}`).join('\n')}\n\n${r.svg}`,
+    timeoutMs: LONG_CALL,
+  })
   const fixed = { ...again, svg: tidy(again.svg) }
   if (!svgProblems(fixed.svg).length) return fixed
   if (!svgProblems(r.svg).length) return r // only its layout was off, which beats nothing
@@ -271,14 +325,16 @@ async function diagram(tutor: Tutor, prompt: string) {
 }
 
 // ---- the Saved tab ----
-export function saved(db: DB) {
-  const rows = db.prepare("SELECT * FROM marks WHERE status = 'ready' ORDER BY book_id, section_ord, id").all() as MarkRow[]
-  const books = db.prepare('SELECT id, title FROM books ORDER BY title COLLATE NOCASE').all() as { id: number; title: string }[]
+export async function saved(db: DB) {
+  const [rows, books] = await Promise.all([
+    db.all<MarkRow>("SELECT * FROM marks WHERE status = 'ready' ORDER BY book_id, section_ord, id"),
+    db.all<{ id: number; title: string }>('SELECT id, title FROM books ORDER BY LOWER(title), title'),
+  ])
   const secs = new Map<string, { title: string; paras: { start: number; text: string }[] }>()
-  const sec = (m: MarkRow) => {
+  const sec = async (m: MarkRow) => {
     const key = `${m.book_id}:${m.section_ord}`
     if (!secs.has(key)) {
-      const s = section(db, m.book_id, m.section_ord)
+      const s = await section(db, m.book_id, m.section_ord)
       secs.set(key, { title: s.title, paras: paragraphs(s.text) })
     }
     return secs.get(key)!
@@ -289,13 +345,17 @@ export function saved(db: DB) {
     if (m.kind === 'ink') {
       const key = `${m.book_id}:${m.section_ord}:${m.anchor}`
       ink.set(key, [...(ink.get(key) ?? []), m])
-    } else items.push({ type: m.kind === 'visual' ? 'visual' : m.body ? 'note' : 'highlight', section: sec(m).title, sort: m.start, mark: markView(m, cardsOn(db, m)), under: '', strokes: [] })
+    } else {
+      const s = await sec(m)
+      items.push({ type: m.kind === 'visual' ? 'visual' : m.body ? 'note' : 'highlight', section: s.title, sort: m.start, mark: markView(m, await cardsOn(db, m)), under: '', strokes: [] })
+    }
   }
   for (const group of ink.values()) {
     const [m] = group
     const strokes = group.map((g) => JSON.parse(g.stroke) as Stroke)
-    const p = sec(m).paras[Number(m.anchor.slice(2))]
-    if (p) items.push({ type: 'drawing', section: sec(m).title, sort: p.start, mark: markView(m), under: p.text, strokes })
+    const s = await sec(m)
+    const p = s.paras[Number(m.anchor.slice(2))]
+    if (p) items.push({ type: 'drawing', section: s.title, sort: p.start, mark: markView(m), under: p.text, strokes })
   }
   items.sort((a, b) => a.mark.bookId - b.mark.bookId || a.mark.ord - b.mark.ord || a.sort - b.sort || a.mark.id - b.mark.id)
   return { books: books.filter((b) => items.some((i) => i.mark.bookId === b.id)), items }

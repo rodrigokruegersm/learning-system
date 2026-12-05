@@ -123,8 +123,8 @@ Return section (the section's number, or -1 if the book does not address it), pa
 
 type Sec = { ord: number; title: string; text: string }
 
-function sections(db: DB, bookId: number): Sec[] {
-  return db.prepare('SELECT ord, title, text FROM sections WHERE book_id = ? ORDER BY ord').all(bookId) as Sec[]
+async function sections(db: DB, bookId: number): Promise<Sec[]> {
+  return db.all<Sec>('SELECT ord, title, text FROM sections WHERE book_id = ? ORDER BY ord', bookId)
 }
 
 /** The book as numbered sections. A very long book is sampled, and the tutor is told so. */
@@ -136,7 +136,7 @@ export function bookText(secs: Sec[], cap = BOOK_CAP): string {
       let text = s.text
       if (ratio < 1) {
         const keep = Math.max(1500, Math.floor(s.text.length * ratio))
-        if (keep < s.text.length) text = `${s.text.slice(0, Math.floor(keep * 0.6))}\n[… part of this section is left out …]\n${s.text.slice(s.text.length - Math.floor(keep * 0.4))}`
+        if (keep < s.text.length) text = `${s.text.slice(0, Math.floor(keep * 0.6))}\n[\u2026 part of this section is left out \u2026]\n${s.text.slice(s.text.length - Math.floor(keep * 0.4))}`
       }
       return `<section n="${s.ord}" title="${s.title.replace(/"/g, "'")}">\n${text}\n</section>`
     })
@@ -153,49 +153,34 @@ function span(secs: Sec[], ord: number, start: string, end: string, max = 3000):
   return text.length >= 40 && text.length <= max ? text : ''
 }
 
-function getOrientation(db: DB, id: number): Orientation {
-  const o = db.prepare('SELECT * FROM orientations WHERE id = ?').get(id) as Orientation | undefined
+async function getOrientation(db: DB, id: number): Promise<Orientation> {
+  const o = await db.get<Orientation>('SELECT * FROM orientations WHERE id = ?', id)
   if (!o) throw new Error('That book has not been started in this deck.')
   return o
 }
-const rowsOf = (db: DB, id: number) => db.prepare('SELECT * FROM orient_rows WHERE orientation_id = ? ORDER BY ord').all(id) as Row[]
+const rowsOf = (db: DB, id: number) => db.all<Row>('SELECT * FROM orient_rows WHERE orientation_id = ? ORDER BY ord', id)
 
-export function findOrientation(db: DB, deckId: number, bookId: number): number | null {
-  const o = db.prepare('SELECT id FROM orientations WHERE deck_id = ? AND book_id = ?').get(deckId, bookId) as { id: number } | undefined
+export async function findOrientation(db: DB, deckId: number, bookId: number): Promise<number | null> {
+  const o = await db.get<{ id: number }>('SELECT id FROM orientations WHERE deck_id = ? AND book_id = ?', deckId, bookId)
   return o?.id ?? null
 }
 
 type IdeaBit = { id: number; status: string; guess: string | null; explanation: string | null; feedback: string | null }
 
 /** Everything the screens need. The author's passages stay out of it until the learner has earned them. */
-export function orientationView(db: DB, id: number) {
-  const o = getOrientation(db, id)
-  const rows = rowsOf(db, id)
-  const book = db.prepare('SELECT id, title, author FROM books WHERE id = ?').get(o.book_id) as { id: number; title: string; author: string }
-  const deck = db.prepare('SELECT id, name FROM decks WHERE id = ?').get(o.deck_id) as { id: number; name: string }
-  const toc = db.prepare('SELECT ord, title FROM sections WHERE book_id = ? ORDER BY ord').all(o.book_id) as { ord: number; title: string }[]
+export async function orientationView(db: DB, id: number) {
+  const o = await getOrientation(db, id)
+  const [rows, book, deck, toc] = await Promise.all([
+    rowsOf(db, id),
+    db.get<{ id: number; title: string; author: string }>('SELECT id, title, author FROM books WHERE id = ?', o.book_id),
+    db.get<{ id: number; name: string }>('SELECT id, name FROM decks WHERE id = ?', o.deck_id),
+    db.all<{ ord: number; title: string }>('SELECT ord, title FROM sections WHERE book_id = ? ORDER BY ord', o.book_id),
+  ])
   const answered = o.step !== 'cases'
   const surprise = rows.find((r) => r.id === o.surprise_row)
-  return {
-    id: o.id,
-    deck,
-    book,
-    purpose: o.purpose,
-    anchor: o.anchor,
-    audience: o.audience,
-    due: o.due,
-    baseline: o.baseline,
-    kind: o.kind,
-    step: o.step,
-    commitment: o.commitment,
-    // The book itself appears only after the cold answers are in.
-    toc: answered ? toc : [],
-    thesis: answered && o.thesis ? { text: o.thesis, section: toc.find((t) => t.ord === o.thesis_ord)?.title ?? '' } : null,
-    suggest: answered && o.suggest_ord >= 0 ? { ord: o.suggest_ord, reason: o.suggest_reason } : null,
-    startOrd: o.start_ord,
-    surprise: (o.step === 'surprise' || o.step === 'done') && surprise ? { rowId: surprise.id, label: surprise.label, guess: surprise.guess ?? '', passage: surprise.passage, section: toc.find((t) => t.ord === surprise.section_ord)?.title ?? '' } : null,
-    rows: rows.map((r) => {
-      const idea = r.idea_id ? (db.prepare('SELECT id, status, guess, explanation, feedback FROM ideas WHERE id = ?').get(r.idea_id) as IdeaBit | undefined) : undefined
+  const mappedRows = await Promise.all(
+    rows.map(async (r) => {
+      const idea = r.idea_id ? await db.get<IdeaBit>('SELECT id, status, guess, explanation, feedback FROM ideas WHERE id = ?', r.idea_id) : undefined
       const verdict = idea?.feedback ? (JSON.parse(idea.feedback) as { verdict: string }).verdict : null
       const verified = verdict === 'solid'
       const seen = !!idea || r.id === o.surprise_row
@@ -219,9 +204,32 @@ export function orientationView(db: DB, id: number) {
         sureWrong: !verified && !!r.sure && (r.state === 'misconception' || r.state === 'absent'),
       }
     }),
+  )
+  return {
+    id: o.id,
+    deck: deck!,
+    book: book!,
+    purpose: o.purpose,
+    anchor: o.anchor,
+    audience: o.audience,
+    due: o.due,
+    baseline: o.baseline,
+    kind: o.kind,
+    step: o.step,
+    commitment: o.commitment,
+    // The book itself appears only after the cold answers are in.
+    toc: answered ? toc : [],
+    thesis: answered && o.thesis ? { text: o.thesis, section: toc.find((t) => t.ord === o.thesis_ord)?.title ?? '' } : null,
+    suggest: answered && o.suggest_ord >= 0 ? { ord: o.suggest_ord, reason: o.suggest_reason } : null,
+    startOrd: o.start_ord,
+    surprise:
+      (o.step === 'surprise' || o.step === 'done') && surprise
+        ? { rowId: surprise.id, label: surprise.label, guess: surprise.guess ?? '', passage: surprise.passage, section: toc.find((t) => t.ord === surprise.section_ord)?.title ?? '' }
+        : null,
+    rows: mappedRows,
   }
 }
-export type OrientationView = ReturnType<typeof orientationView>
+export type OrientationView = Awaited<ReturnType<typeof orientationView>>
 
 export type StartInput = { deckId: number; bookId: number; purpose: Purpose; anchor: string; audience?: string; due?: string; baseline?: string; questions?: string[]; replace?: boolean }
 
@@ -234,12 +242,12 @@ export async function startOrientation(db: DB, tutor: Tutor, input: StartInput, 
   if (input.purpose === 'change' && anchor.length < 8) throw new Error('Say what you want to change, in a few words.')
   if (input.purpose === 'change' && (input.baseline?.trim().length ?? 0) < 40) throw new Error('Describe one recent moment in a few sentences. The questions are built from it.')
   if (input.purpose === 'know' && questions.length < 2) throw new Error('Write at least two questions you want answered.')
-  const linked = db.prepare('SELECT 1 FROM deck_books WHERE deck_id = ? AND book_id = ?').get(input.deckId, input.bookId)
+  const linked = await db.get('SELECT 1 FROM deck_books WHERE deck_id = ? AND book_id = ?', input.deckId, input.bookId)
   if (!linked) throw new Error('That book is not linked to this deck.')
-  const old = findOrientation(db, input.deckId, input.bookId)
+  const old = await findOrientation(db, input.deckId, input.bookId)
   if (old && !input.replace) throw new Error('This book is already started in this deck.')
-  const secs = sections(db, input.bookId)
-  const book = db.prepare('SELECT title, author FROM books WHERE id = ?').get(input.bookId) as { title: string; author: string }
+  const secs = await sections(db, input.bookId)
+  const book = (await db.get<{ title: string; author: string }>('SELECT title, author FROM books WHERE id = ?', input.bookId))!
   const head = `Book: ${book.title}${book.author ? ` by ${book.author}` : ''}`
   const brief =
     input.purpose === 'apply'
@@ -248,121 +256,147 @@ export async function startOrientation(db: DB, tutor: Tutor, input: StartInput, 
         ? `<learner>\nWants to change: ${anchor}\nA recent moment, in their words:\n${input.baseline?.trim().slice(0, 6000)}\nWhat would be different if the book worked: ${input.audience?.trim() || '(not said)'}\n</learner>`
         : `<learner>\nWants to be able to explain: ${anchor || book.title}\nQuestions:\n${questions.map((q, i) => `${i + 1}. ${q}`).join('\n')}\n</learner>`
   const prep = await tutor.ask({ system: input.purpose === 'apply' ? APPLY_SYSTEM : input.purpose === 'change' ? CHANGE_SYSTEM : KNOW_SYSTEM, schema: Prepared, prompt: `${head}\n\n${brief}\n\n${bookText(secs)}`, timeoutMs: LONG_CALL })
-  const made = input.purpose === 'know' ? questions.map((q, i) => ({ ...(prep.rows[i] ?? { section: -1, passage_start: '', passage_end: '', rubric: [] }), label: q, prompt: q })) : prep.rows.filter((r) => r.label.trim() && r.prompt.trim()).slice(0, 5)
+  const made =
+    input.purpose === 'know'
+      ? questions.map((q, i) => ({ ...(prep.rows[i] ?? { section: -1, passage_start: '', passage_end: '', rubric: [] }), label: q, prompt: q }))
+      : prep.rows.filter((r) => r.label.trim() && r.prompt.trim()).slice(0, 5)
   if (!made.length) throw new Error('The tutor could not prepare this book. Try again.')
   const thesis = span(secs, prep.thesis_section, prep.thesis_start, prep.thesis_end, 700)
-  return tx(db, () => {
+  return tx(db, async (db) => {
     // Changed goals replace the old ones only now that the new questions exist.
-    if (old) restart(db, old)
-    const id = Number(
-      db
-        .prepare('INSERT INTO orientations(deck_id, book_id, purpose, anchor, audience, due, baseline, kind, thesis, thesis_ord, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
-        .run(input.deckId, input.bookId, input.purpose, anchor || book.title, input.audience?.trim() ?? '', input.due?.trim() ?? '', input.baseline?.trim() ?? '', prep.kind.trim().toLowerCase().slice(0, 40), thesis, thesis ? prep.thesis_section : -1, now).lastInsertRowid,
+    if (old) await restart(db, old)
+    const id = await db.insert(
+      'INSERT INTO orientations(deck_id, book_id, purpose, anchor, audience, due, baseline, kind, thesis, thesis_ord, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+      input.deckId,
+      input.bookId,
+      input.purpose,
+      anchor || book.title,
+      input.audience?.trim() ?? '',
+      input.due?.trim() ?? '',
+      input.baseline?.trim() ?? '',
+      prep.kind.trim().toLowerCase().slice(0, 40),
+      thesis,
+      thesis ? prep.thesis_section : -1,
+      now,
     )
-    const ins = db.prepare('INSERT INTO orient_rows(orientation_id, ord, label, prompt, section_ord, passage, rubric) VALUES(?,?,?,?,?,?,?)')
-    made.forEach((r, i) => {
+    for (let i = 0; i < made.length; i++) {
+      const r = made[i]
       const passage = span(secs, r.section, r.passage_start, r.passage_end)
       const ord = secs.some((s) => s.ord === r.section) ? r.section : -1
-      ins.run(id, i, r.label.trim().slice(0, 200), r.prompt.trim(), ord, passage, JSON.stringify(r.rubric.slice(0, 3)))
-    })
-    const deck = db.prepare('SELECT goal FROM decks WHERE id = ?').get(input.deckId) as { goal: string }
-    if ((!deck.goal || old) && input.purpose !== 'know') db.prepare('UPDATE decks SET goal = ? WHERE id = ?').run(anchor, input.deckId)
+      await db.run(
+        'INSERT INTO orient_rows(orientation_id, ord, label, prompt, section_ord, passage, rubric) VALUES(?,?,?,?,?,?,?)',
+        id,
+        i,
+        r.label.trim().slice(0, 200),
+        r.prompt.trim(),
+        ord,
+        passage,
+        JSON.stringify(r.rubric.slice(0, 3)),
+      )
+    }
+    const deck = (await db.get<{ goal: string }>('SELECT goal FROM decks WHERE id = ?', input.deckId))!
+    if ((!deck.goal || old) && input.purpose !== 'know') await db.run('UPDATE decks SET goal = ? WHERE id = ?', anchor, input.deckId)
     return orientationView(db, id)
   })
 }
 
 /** Step 2: the cold answers. They are locked, graded out of sight, and used to choose where to start. */
 export async function answerCases(db: DB, tutor: Tutor, id: number, answers: { rowId: number; guess: string; sure: boolean }[]): Promise<OrientationView> {
-  const o = getOrientation(db, id)
+  const o = await getOrientation(db, id)
   if (o.step !== 'cases') return orientationView(db, id)
-  const rows = rowsOf(db, id)
+  const rows = await rowsOf(db, id)
   const given = rows.map((r) => answers.find((a) => a.rowId === r.id))
   if (!given.some((a) => a?.guess.trim())) throw new Error('Answer at least one. "I do not know" is a fair answer.')
   const graded = await tutor.ask({
     system: GRADE_SYSTEM,
     schema: Graded,
     prompt: `${o.purpose === 'apply' ? `Their piece of work: ${o.anchor}` : o.purpose === 'change' ? `They want to change: ${o.anchor}` : `They read to be able to explain: ${o.anchor}`}\n\n${rows
-      .map((r, i) => `Row ${i} (section ${r.section_ord})\nQuestion: ${r.prompt}\nRubric: ${(JSON.parse(r.rubric) as string[]).join('; ') || '(none)'}\n<passage>\n${r.passage || '(no passage)'}\n</passage>\n<learner sure="${given[i]?.sure ? 'yes' : 'no'}">\n${given[i]?.guess.trim() || '(left blank)'}\n</learner>`)
+      .map(
+        (r, i) =>
+          `Row ${i} (section ${r.section_ord})\nQuestion: ${r.prompt}\nRubric: ${(JSON.parse(r.rubric) as string[]).join('; ') || '(none)'}\n<passage>\n${r.passage || '(no passage)'}\n</passage>\n<learner sure="${given[i]?.sure ? 'yes' : 'no'}">\n${given[i]?.guess.trim() || '(left blank)'}\n</learner>`,
+      )
       .join('\n\n')}`,
   })
-  const toc = sections(db, o.book_id)
-  tx(db, () => {
-    rows.forEach((r, i) => {
+  const toc = await sections(db, o.book_id)
+  await tx(db, async (db) => {
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i]
       const a = given[i]
       const state = graded.rows.find((g) => g.index === i)?.state ?? 'absent'
-      db.prepare('UPDATE orient_rows SET guess = ?, sure = ?, state = ? WHERE id = ?').run(a?.guess.trim() || '', a?.sure && a.guess.trim() ? 1 : 0, r.passage ? state : 'absent', r.id)
-    })
+      await db.run('UPDATE orient_rows SET guess = ?, sure = ?, state = ? WHERE id = ?', a?.guess.trim() || '', a?.sure && a.guess.trim() ? 1 : 0, r.passage ? state : 'absent', r.id)
+    }
     const pick = rows[graded.surprise_index]?.passage ? rows[graded.surprise_index] : rows.find((r) => r.passage)
     const start = toc.some((s) => s.ord === graded.start_section) ? graded.start_section : (pick?.section_ord ?? toc[0]?.ord ?? 0)
-    db.prepare("UPDATE orientations SET step = 'map', suggest_ord = ?, suggest_reason = ?, surprise_row = ? WHERE id = ?").run(start, graded.reason.trim(), pick?.id ?? null, id)
+    await db.run("UPDATE orientations SET step = 'map', suggest_ord = ?, suggest_reason = ?, surprise_row = ? WHERE id = ?", start, graded.reason.trim(), pick?.id ?? null, id)
   })
   return orientationView(db, id)
 }
 
 /** Step 3: the learner has seen the author's contents and chooses the first chapter. */
-export function chooseStart(db: DB, id: number, ord: number): OrientationView {
-  const o = getOrientation(db, id)
+export async function chooseStart(db: DB, id: number, ord: number): Promise<OrientationView> {
+  const o = await getOrientation(db, id)
   if (o.step === 'cases') throw new Error('Answer the questions first.')
-  if (!db.prepare('SELECT 1 FROM sections WHERE book_id = ? AND ord = ?').get(o.book_id, ord)) throw new Error('That part of the book does not exist.')
+  if (!(await db.get('SELECT 1 FROM sections WHERE book_id = ? AND ord = ?', o.book_id, ord))) throw new Error('That part of the book does not exist.')
   // The passage shown next comes from the chosen chapter when one of the rows lives there.
   const rank = (r: Row) => (r.sure && r.state !== 'owns' && r.state !== 'partial' ? 0 : r.state === 'misconception' ? 1 : r.state === 'absent' ? 2 : r.state === 'partial' ? 3 : 4)
-  const local = rowsOf(db, id).filter((r) => r.section_ord === ord && r.passage).sort((a, b) => rank(a) - rank(b))[0]
-  if (o.step === 'map' && local) db.prepare('UPDATE orientations SET surprise_row = ? WHERE id = ?').run(local.id, id)
-  db.prepare("UPDATE orientations SET start_ord = ?, step = CASE WHEN step = 'map' THEN 'surprise' ELSE step END WHERE id = ?").run(ord, id)
+  const local = (await rowsOf(db, id)).filter((r) => r.section_ord === ord && r.passage).sort((a, b) => rank(a) - rank(b))[0]
+  if (o.step === 'map' && local) await db.run('UPDATE orientations SET surprise_row = ? WHERE id = ?', local.id, id)
+  await db.run("UPDATE orientations SET start_ord = ?, step = CASE WHEN step = 'map' THEN 'surprise' ELSE step END WHERE id = ?", ord, id)
   // "Learn a new idea" on the deck continues from the chosen chapter.
-  db.prepare('UPDATE deck_books SET cursor_ord = ?, cursor_char = 0 WHERE deck_id = ? AND book_id = ?').run(ord, o.deck_id, o.book_id)
+  await db.run('UPDATE deck_books SET cursor_ord = ?, cursor_char = 0 WHERE deck_id = ? AND book_id = ?', ord, o.deck_id, o.book_id)
   return orientationView(db, id)
 }
 
 /** Step 4: one passage has been read and the learner says when the book will be used. */
-export function commit(db: DB, id: number, commitment: string, now = Date.now()): OrientationView {
-  const o = getOrientation(db, id)
+export async function commit(db: DB, id: number, commitment: string, now = Date.now()): Promise<OrientationView> {
+  const o = await getOrientation(db, id)
   if (o.step !== 'surprise' && o.step !== 'done') throw new Error('Pick a first chapter before finishing.')
-  db.prepare("UPDATE orientations SET commitment = ?, step = 'done', done_at = COALESCE(done_at, ?) WHERE id = ?").run(commitment.trim(), now, id)
+  await db.run("UPDATE orientations SET commitment = ?, step = 'done', done_at = COALESCE(done_at, ?) WHERE id = ?", commitment.trim(), now, id)
   return orientationView(db, id)
 }
 
-export function restart(db: DB, id: number) {
-  db.prepare('DELETE FROM orientations WHERE id = ?').run(getOrientation(db, id).id)
+export async function restart(db: DB, id: number): Promise<void> {
+  const o = await getOrientation(db, id)
+  await db.run('DELETE FROM orientations WHERE id = ?', o.id)
 }
 
 /** A row the learner adds later, in their own words. */
-export function addRow(db: DB, id: number, label: string): OrientationView {
+export async function addRow(db: DB, id: number, label: string): Promise<OrientationView> {
   const clean = label.trim()
   if (clean.length < 4) throw new Error('Write the question first.')
-  const o = getOrientation(db, id)
-  const ord = (db.prepare('SELECT COALESCE(MAX(ord), -1) + 1 AS n FROM orient_rows WHERE orientation_id = ?').get(id) as { n: number }).n
-  db.prepare('INSERT INTO orient_rows(orientation_id, ord, label, prompt) VALUES(?,?,?,?)').run(o.id, ord, clean.slice(0, 200), clean)
+  const o = await getOrientation(db, id)
+  const ord = (await db.get<{ n: number }>('SELECT COALESCE(MAX(ord), -1) + 1 AS n FROM orient_rows WHERE orientation_id = ?', id))!.n
+  await db.run('INSERT INTO orient_rows(orientation_id, ord, label, prompt) VALUES(?,?,?,?)', o.id, ord, clean.slice(0, 200), clean)
   return orientationView(db, id)
 }
 
-export function updateRow(db: DB, rowId: number, patch: { label?: string; applied?: string }, now = Date.now()): OrientationView {
-  const row = db.prepare('SELECT * FROM orient_rows WHERE id = ?').get(rowId) as Row | undefined
+export async function updateRow(db: DB, rowId: number, patch: { label?: string; applied?: string }, now = Date.now()): Promise<OrientationView> {
+  const row = await db.get<Row>('SELECT * FROM orient_rows WHERE id = ?', rowId)
   if (!row) throw new Error('That row no longer exists.')
-  if (patch.label !== undefined && patch.label.trim()) db.prepare('UPDATE orient_rows SET label = ? WHERE id = ?').run(patch.label.trim().slice(0, 200), rowId)
-  if (patch.applied !== undefined) db.prepare('UPDATE orient_rows SET applied = ?, applied_at = ? WHERE id = ?').run(patch.applied.trim(), patch.applied.trim() ? now : null, rowId)
+  if (patch.label !== undefined && patch.label.trim()) await db.run('UPDATE orient_rows SET label = ? WHERE id = ?', patch.label.trim().slice(0, 200), rowId)
+  if (patch.applied !== undefined) await db.run('UPDATE orient_rows SET applied = ?, applied_at = ? WHERE id = ?', patch.applied.trim(), patch.applied.trim() ? now : null, rowId)
   return orientationView(db, row.orientation_id)
 }
 
-export function deleteRow(db: DB, rowId: number): OrientationView {
-  const row = db.prepare('SELECT orientation_id FROM orient_rows WHERE id = ?').get(rowId) as { orientation_id: number } | undefined
+export async function deleteRow(db: DB, rowId: number): Promise<OrientationView> {
+  const row = await db.get<{ orientation_id: number }>('SELECT orientation_id FROM orient_rows WHERE id = ?', rowId)
   if (!row) throw new Error('That row no longer exists.')
-  db.prepare('DELETE FROM orient_rows WHERE id = ?').run(rowId)
+  await db.run('DELETE FROM orient_rows WHERE id = ?', rowId)
   return orientationView(db, row.orientation_id)
 }
 
 /** Open a row for study: guess (if not yet made), the author's passage, then the closed-book explanation. */
 export async function openRow(db: DB, tutor: Tutor, rowId: number, now = Date.now()): Promise<{ ideaId: number; deckId: number }> {
-  const row = db.prepare('SELECT * FROM orient_rows WHERE id = ?').get(rowId) as Row | undefined
+  const row = await db.get<Row>('SELECT * FROM orient_rows WHERE id = ?', rowId)
   if (!row) throw new Error('That row no longer exists.')
-  const o = getOrientation(db, row.orientation_id)
-  const prior = row.idea_id ? (db.prepare('SELECT id, status, guess, feedback FROM ideas WHERE id = ?').get(row.idea_id) as { id: number; status: string; guess: string | null; feedback: string | null } | undefined) : undefined
+  const o = await getOrientation(db, row.orientation_id)
+  const prior = row.idea_id ? await db.get<{ id: number; status: string; guess: string | null; feedback: string | null }>('SELECT id, status, guess, feedback FROM ideas WHERE id = ?', row.idea_id) : undefined
   // An idea still in progress is resumed. One that was closed without a solid explanation gets a fresh attempt.
   if (prior && prior.status === 'open') return { ideaId: prior.id, deckId: o.deck_id }
   if (prior && prior.feedback && (JSON.parse(prior.feedback) as { verdict: string }).verdict === 'solid') throw new Error('You have already explained this one.')
   if (prior?.guess && !row.guess) row.guess = prior.guess
-  const secs = sections(db, o.book_id)
-  const book = db.prepare('SELECT title FROM books WHERE id = ?').get(o.book_id) as { title: string }
+  const secs = await sections(db, o.book_id)
+  const book = (await db.get<{ title: string }>('SELECT title FROM books WHERE id = ?', o.book_id))!
   let { passage, section_ord: ord, rubric } = row
   if (!passage) {
     const found = await tutor.ask({ system: FIND_SYSTEM, schema: Found, prompt: `Book: ${book.title}\n\n<learner>\n${row.prompt}\n</learner>\n\n${bookText(secs)}`, timeoutMs: LONG_CALL })
@@ -370,7 +404,7 @@ export async function openRow(db: DB, tutor: Tutor, rowId: number, now = Date.no
     if (!passage) throw new Error('The tutor could not find where this book answers that. Reword the question, or read the chapter and add your own cards.')
     ord = found.section
     rubric = JSON.stringify(found.rubric.slice(0, 3))
-    db.prepare('UPDATE orient_rows SET passage = ?, section_ord = ?, rubric = ? WHERE id = ?').run(passage, ord, rubric, rowId)
+    await db.run('UPDATE orient_rows SET passage = ?, section_ord = ?, rubric = ? WHERE id = ?', passage, ord, rubric, rowId)
   }
   let gap: string | null = null
   if (row.guess) {
@@ -381,11 +415,22 @@ export async function openRow(db: DB, tutor: Tutor, rowId: number, now = Date.no
     }
   }
   const title = secs.find((s) => s.ord === ord)?.title ?? ''
-  const ideaId = Number(
-    db
-      .prepare('INSERT INTO ideas(deck_id, book_id, book_title, section_ord, section_title, title, question, passage, rubric, guess, gap, purpose, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)')
-      .run(o.deck_id, o.book_id, book.title, ord, title, row.label.slice(0, 120), row.prompt, passage, rubric, row.guess || null, gap, o.purpose, now).lastInsertRowid,
+  const ideaId = await db.insert(
+    'INSERT INTO ideas(deck_id, book_id, book_title, section_ord, section_title, title, question, passage, rubric, guess, gap, purpose, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+    o.deck_id,
+    o.book_id,
+    book.title,
+    ord,
+    title,
+    row.label.slice(0, 120),
+    row.prompt,
+    passage,
+    rubric,
+    row.guess || null,
+    gap,
+    o.purpose,
+    now,
   )
-  db.prepare('UPDATE orient_rows SET idea_id = ? WHERE id = ?').run(ideaId, rowId)
+  await db.run('UPDATE orient_rows SET idea_id = ? WHERE id = ?', ideaId, rowId)
   return { ideaId, deckId: o.deck_id }
 }

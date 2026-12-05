@@ -14,5 +14,5 @@ if (!loc) {
 }
 const db = openDb(join(dataDir, 'learning-system.db'))
 const summary = await importAnki(db, loc, join(dataDir, 'media'))
-setMeta(db, 'anki_import', JSON.stringify({ at: Date.now(), profile: loc.profile, ...summary }))
+await setMeta(db, 'anki_import', JSON.stringify({ at: Date.now(), profile: loc.profile, ...summary }))
 console.log(`Imported from the Anki profile "${loc.profile}":`, summary)

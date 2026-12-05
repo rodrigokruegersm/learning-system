@@ -109,9 +109,9 @@ export function normalize(s: string): { text: string; map: number[] } {
       }
       continue
     }
-    if ('‘’‚′`'.includes(ch)) ch = "'"
-    else if ('“”„″'.includes(ch)) ch = '"'
-    else if ('–—−'.includes(ch)) ch = '-'
+    if ('\u2018\u2019\u201a\u2032`'.includes(ch)) ch = "'"
+    else if ('\u201c\u201d\u201e\u2033'.includes(ch)) ch = '"'
+    else if ('\u2013\u2014\u2212'.includes(ch)) ch = '-'
     text += ch.toLowerCase()
     map.push(i)
     space = false
@@ -142,12 +142,12 @@ export function takeChunk(text: string, from: number, size = CHUNK): { text: str
   return { text: window.slice(0, cut), end: from + cut }
 }
 
-function view(db: DB, r: IdeaRow) {
+async function view(db: DB, r: IdeaRow) {
   const locked = r.guess !== null
   return {
     id: r.id,
     deckId: r.deck_id,
-    deckName: fullName(db, r.deck_id),
+    deckName: await fullName(db, r.deck_id),
     status: r.status,
     question: r.question,
     guess: r.guess,
@@ -161,26 +161,31 @@ function view(db: DB, r: IdeaRow) {
     feedback: r.feedback ? (JSON.parse(r.feedback) as Feedback) : null,
   }
 }
-export type IdeaView = ReturnType<typeof view>
+export type IdeaView = Awaited<ReturnType<typeof view>>
 
-function getIdea(db: DB, id: number): IdeaRow {
-  const row = db.prepare('SELECT * FROM ideas WHERE id = ?').get(id) as IdeaRow | undefined
+async function getIdea(db: DB, id: number): Promise<IdeaRow> {
+  const row = await db.get<IdeaRow>('SELECT * FROM ideas WHERE id = ?', id)
   if (!row) throw new Error('That idea no longer exists.')
   return row
 }
 
-export function ideaView(db: DB, id: number): IdeaView {
-  return view(db, getIdea(db, id))
+export async function ideaView(db: DB, id: number): Promise<IdeaView> {
+  return view(db, await getIdea(db, id))
 }
 
-export function learnState(db: DB, deckId: number, now = Date.now()) {
-  const open = db.prepare("SELECT id FROM ideas WHERE deck_id = ? AND status = 'open'").get(deckId) as { id: number } | undefined
-  const books = deckBooks(db, deckId)
-  const doneToday = (db.prepare("SELECT COUNT(*) AS n FROM ideas WHERE deck_id = ? AND status = 'done' AND done_at >= ?").get(deckId, dayStart(now)) as { n: number }).n
-  const ideas = db.prepare("SELECT id, title, book_title, done_at, cards_added FROM ideas WHERE deck_id = ? AND status = 'done' ORDER BY done_at DESC LIMIT 100").all(deckId) as { id: number; title: string; book_title: string; done_at: number; cards_added: number }[]
+export async function learnState(db: DB, deckId: number, now = Date.now()) {
+  const [open, books, doneRow, ideas] = await Promise.all([
+    db.get<{ id: number }>("SELECT id FROM ideas WHERE deck_id = ? AND status = 'open'", deckId),
+    deckBooks(db, deckId),
+    db.get<{ n: number }>("SELECT COUNT(*) AS n FROM ideas WHERE deck_id = ? AND status = 'done' AND done_at >= ?", deckId, dayStart(now)),
+    db.all<{ id: number; title: string; book_title: string; done_at: number; cards_added: number }>(
+      "SELECT id, title, book_title, done_at, cards_added FROM ideas WHERE deck_id = ? AND status = 'done' ORDER BY done_at DESC LIMIT 100",
+      deckId,
+    ),
+  ])
   return {
     openIdeaId: open?.id ?? null,
-    doneToday,
+    doneToday: doneRow!.n,
     hasMore: books.some((b) => b.cursor_ord < b.sections),
     ideas: ideas.map((i) => ({ id: i.id, title: i.title, book: i.book_title, doneAt: i.done_at, cards: i.cards_added })),
   }
@@ -188,25 +193,25 @@ export function learnState(db: DB, deckId: number, now = Date.now()) {
 
 /** Open the next idea for a deck: the one in progress, or a new one picked from the linked books. */
 export async function nextIdea(db: DB, tutor: Tutor, deckId: number, now = Date.now()): Promise<IdeaView> {
-  const open = db.prepare("SELECT * FROM ideas WHERE deck_id = ? AND status = 'open'").get(deckId) as IdeaRow | undefined
+  const open = await db.get<IdeaRow>("SELECT * FROM ideas WHERE deck_id = ? AND status = 'open'", deckId)
   if (open) return view(db, open)
-  const deck = db.prepare('SELECT name, goal FROM decks WHERE id = ?').get(deckId) as { name: string; goal: string } | undefined
+  const deck = await db.get<{ name: string; goal: string }>('SELECT name, goal FROM decks WHERE id = ?', deckId)
   if (!deck) throw new Error('That deck does not exist.')
-  const books = deckBooks(db, deckId)
+  const books = await deckBooks(db, deckId)
   if (!books.length) throw new Error('Link a book to this deck first.')
-  const known = (db.prepare("SELECT title FROM ideas WHERE deck_id = ? AND status != 'open' ORDER BY id DESC LIMIT 60").all(deckId) as { title: string }[]).map((r) => r.title)
-  const setCursor = db.prepare('UPDATE deck_books SET cursor_ord = ?, cursor_char = ? WHERE deck_id = ? AND book_id = ?')
+  const known = (await db.all<{ title: string }>("SELECT title FROM ideas WHERE deck_id = ? AND status != 'open' ORDER BY id DESC LIMIT 60", deckId)).map((r) => r.title)
+  const setCursor = (ord: number, pos: number, bookId: number) => db.run('UPDATE deck_books SET cursor_ord = ?, cursor_char = ? WHERE deck_id = ? AND book_id = ?', ord, pos, deckId, bookId)
 
   let asked = 0
   for (const book of books) {
     let ord = book.cursor_ord
     let pos = book.cursor_char
     while (ord < book.sections && asked < 5) {
-      const section = db.prepare('SELECT title, text FROM sections WHERE book_id = ? AND ord = ?').get(book.id, ord) as { title: string; text: string } | undefined
+      const section = await db.get<{ title: string; text: string }>('SELECT title, text FROM sections WHERE book_id = ? AND ord = ?', book.id, ord)
       if (!section || section.text.length - pos < MIN_LEFT) {
         ord += 1
         pos = 0
-        setCursor.run(ord, pos, deckId, book.id)
+        await setCursor(ord, pos, book.id)
         continue
       }
       const chunk = takeChunk(section.text, pos)
@@ -221,16 +226,24 @@ export async function nextIdea(db: DB, tutor: Tutor, deckId: number, now = Date.
       if (!span || passage.length < 120 || passage.length > 3000 || !pick.question.trim()) {
         // Nothing usable here: move past this stretch and look further on.
         pos = chunk.end
-        setCursor.run(ord, pos, deckId, book.id)
+        await setCursor(ord, pos, book.id)
         continue
       }
-      setCursor.run(ord, pos + span[1], deckId, book.id)
-      const id = Number(
-        db
-          .prepare('INSERT INTO ideas(deck_id, book_id, book_title, section_ord, section_title, title, question, passage, rubric, created_at) VALUES(?,?,?,?,?,?,?,?,?,?)')
-          .run(deckId, book.id, book.title, ord, section.title, pick.title.trim().slice(0, 120), pick.question.trim(), passage, JSON.stringify(pick.rubric.slice(0, 4)), now).lastInsertRowid,
+      await setCursor(ord, pos + span[1], book.id)
+      const id = await db.insert(
+        'INSERT INTO ideas(deck_id, book_id, book_title, section_ord, section_title, title, question, passage, rubric, created_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
+        deckId,
+        book.id,
+        book.title,
+        ord,
+        section.title,
+        pick.title.trim().slice(0, 120),
+        pick.question.trim(),
+        passage,
+        JSON.stringify(pick.rubric.slice(0, 4)),
+        now,
       )
-      return view(db, getIdea(db, id))
+      return view(db, await getIdea(db, id))
     }
     if (asked >= 5) throw new Error('The tutor went through several pages without finding an idea worth a session. Try again to keep looking.')
   }
@@ -238,31 +251,31 @@ export async function nextIdea(db: DB, tutor: Tutor, deckId: number, now = Date.
 }
 
 export async function lockGuess(db: DB, tutor: Tutor, id: number, guess: string): Promise<IdeaView> {
-  const idea = getIdea(db, id)
+  const idea = await getIdea(db, id)
   const clean = guess.trim()
   if (!clean) throw new Error('Write a guess first. A wrong one is fine.')
   if (idea.guess === null) {
     // Lock the guess before anything is shown, so it cannot be changed after reading.
-    db.prepare('UPDATE ideas SET guess = ? WHERE id = ?').run(clean, id)
+    await db.run('UPDATE ideas SET guess = ? WHERE id = ?', clean, id)
     idea.guess = clean
   }
   if (!idea.gap) {
     try {
       const { gap } = await tutor.ask({ system: GAP_SYSTEM, schema: Gap, prompt: `Question: ${idea.question}\n\n<learner>\n${idea.guess}\n</learner>\n\n<passage>\n${idea.passage}\n</passage>` })
-      db.prepare('UPDATE ideas SET gap = ? WHERE id = ?').run(gap.trim(), id)
+      await db.run('UPDATE ideas SET gap = ? WHERE id = ?', gap.trim(), id)
     } catch {
       // The passage is what matters; reading goes ahead without the comparison.
     }
   }
-  return view(db, getIdea(db, id))
+  return view(db, await getIdea(db, id))
 }
 
 export async function explain(db: DB, tutor: Tutor, id: number, explanation: string, limits: string): Promise<IdeaView> {
-  const idea = getIdea(db, id)
+  const idea = await getIdea(db, id)
   if (idea.guess === null) throw new Error('Lock in a guess before explaining.')
   const text = explanation.trim()
   if (text.length < 15) throw new Error('Explain the idea in a sentence or two first.')
-  db.prepare('UPDATE ideas SET explanation = ?, limits = ? WHERE id = ?').run(text, limits.trim(), id)
+  await db.run('UPDATE ideas SET explanation = ?, limits = ? WHERE id = ?', text, limits.trim(), id)
   const rubric = (JSON.parse(idea.rubric) as string[]).map((r, i) => `${i + 1}. ${r}`).join('\n')
   const fb = await tutor.ask({
     system: GRADE_SYSTEM,
@@ -270,13 +283,13 @@ export async function explain(db: DB, tutor: Tutor, id: number, explanation: str
     prompt: `${idea.purpose === 'know' ? 'The learner is reading to know and explain this subject, not to apply it at work. Prefer cards that ask why something happened, what led to what, or what a thing was, over case cards.\n\n' : ''}Rubric:\n${rubric}\n\n<passage>\n${idea.passage}\n</passage>\n\n<learner>\nThe idea: ${text}\nWhen it does not hold: ${limits.trim() || '(left empty)'}\n</learner>`,
   })
   fb.cards = fb.cards.filter((c) => c.front.trim() && (c.type === 'cloze' ? clozeNumbers(c.front).length > 0 : c.back.trim())).slice(0, 3)
-  db.prepare('UPDATE ideas SET feedback = ? WHERE id = ?').run(JSON.stringify(fb), id)
-  return view(db, getIdea(db, id))
+  await db.run('UPDATE ideas SET feedback = ? WHERE id = ?', JSON.stringify(fb), id)
+  return view(db, await getIdea(db, id))
 }
 
 /** Close the idea and add the cards the learner chose to its deck. */
 export async function finish(db: DB, id: number, cards: ProposedCard[], now = Date.now()): Promise<{ added: number }> {
-  const idea = getIdea(db, id)
+  const idea = await getIdea(db, id)
   if (idea.status !== 'open') throw new Error('That idea is already closed.')
   const source = `${idea.book_title}, ${idea.section_title}`
   let added = 0
@@ -285,18 +298,18 @@ export async function finish(db: DB, id: number, cards: ProposedCard[], now = Da
     await createNote(db, { type: c.type, deckId: idea.deck_id, fields, source, tags: 'learn' }, now + added)
     added += 1
   }
-  db.prepare("UPDATE ideas SET status = 'done', done_at = ?, cards_added = ? WHERE id = ?").run(now, added, id)
+  await db.run("UPDATE ideas SET status = 'done', done_at = ?, cards_added = ? WHERE id = ?", now, added, id)
   return { added }
 }
 
 /** "I already know this": drop the idea without cards. */
-export function skipIdea(db: DB, id: number, now = Date.now()) {
-  const idea = getIdea(db, id)
-  if (idea.status === 'open') db.prepare("UPDATE ideas SET status = 'skipped', done_at = ? WHERE id = ?").run(now, idea.id)
+export async function skipIdea(db: DB, id: number, now = Date.now()): Promise<void> {
+  const idea = await getIdea(db, id)
+  if (idea.status === 'open') await db.run("UPDATE ideas SET status = 'skipped', done_at = ? WHERE id = ?", now, idea.id)
 }
 
 export async function suggestGrade(db: DB, tutor: Tutor, cardId: number, answer: string): Promise<{ rating: 1 | 2 | 3 | 4; reason: string }> {
-  const card = db.prepare('SELECT front, back FROM cards WHERE id = ?').get(cardId) as { front: string; back: string } | undefined
+  const card = await db.get<{ front: string; back: string }>('SELECT front, back FROM cards WHERE id = ?', cardId)
   if (!card) throw new Error('That card no longer exists.')
   const res = await tutor.ask({
     system: SUGGEST_SYSTEM,

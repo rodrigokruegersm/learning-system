@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { NavLink } from 'react-router-dom'
+import { useAuth } from './AuthGate.tsx'
 
 const NAV: [string, string][] = [
   ['/', 'Today'],
@@ -22,6 +23,7 @@ export function useTheme() {
 
 export function Layout({ width = 'w-880', children }: { width?: string; children: ReactNode }) {
   const { theme, toggle } = useTheme()
+  const { authRequired, logout } = useAuth()
   return (
     <div className="app">
       <header className="topbar">
@@ -33,9 +35,16 @@ export function Layout({ width = 'w-880', children }: { width?: string; children
             </NavLink>
           ))}
         </nav>
-        <button className="btn quiet" onClick={toggle}>
-          {theme === 'dark' ? 'Light' : 'Dark'}
-        </button>
+        <div className="row gap-8">
+          <button className="btn quiet" onClick={toggle}>
+            {theme === 'dark' ? 'Light' : 'Dark'}
+          </button>
+          {authRequired && (
+            <button className="btn quiet" onClick={() => void logout()}>
+              Sign out
+            </button>
+          )}
+        </div>
       </header>
       <main className={`page ${width}`}>{children}</main>
     </div>

@@ -31,9 +31,9 @@ const graded = { rows: [{ index: 0, state: 'misconception' }, { index: 1, state:
 
 async function setup() {
   const db = openDb(':memory:')
-  const deck = createDeck(db, 'Copy')
-  const book = saveBook(db, await parseBook('plain.md', new TextEncoder().encode(BOOK)))
-  setDeckBooks(db, deck, [book])
+  const deck = await createDeck(db, 'Copy')
+  const book = await saveBook(db, await parseBook('plain.md', new TextEncoder().encode(BOOK)))
+  await setDeckBooks(db, deck, [book])
   return { db, deck, book }
 }
 
@@ -49,7 +49,7 @@ describe('starting a book', () => {
     expect(o.toc).toEqual([]) // nothing of the book yet
     expect(o.thesis).toBeNull()
     expect(o.rows.every((r) => r.passage === '' && r.section === '')).toBe(true)
-    expect((db.prepare('SELECT goal FROM decks WHERE id = ?').get(deck) as { goal: string }).goal).toBe('Rewrite the sales page')
+    expect((await db.get<{ goal: string }>('SELECT goal FROM decks WHERE id = ?', deck))!.goal).toBe('Rewrite the sales page')
 
     o = await answerCases(db, tutor, o.id, [{ rowId: o.rows[0].id, guess: 'Open with the product.', sure: true }, { rowId: o.rows[1].id, guess: 'Give the baking time.', sure: false }])
     expect(o.step).toBe('map')
@@ -61,10 +61,10 @@ describe('starting a book', () => {
     expect(o.rows[2].inBook).toBe(false)
     expect(o.surprise).toBeNull() // the passage waits for the chapter choice
 
-    o = chooseStart(db, o.id, 0)
+    o = await chooseStart(db, o.id, 0)
     expect(o.surprise!.passage).toBe(P1)
     expect(o.rows[1].passage).toBe('') // other rows stay unread
-    o = commit(db, o.id, 'On Thursday I redraft the first screen.')
+    o = await commit(db, o.id, 'On Thursday I redraft the first screen.')
     expect(o.step).toBe('done')
     expect(o.rows.map((r) => r.color)).toEqual(['amber', 'amber', 'amber'])
 
@@ -74,7 +74,7 @@ describe('starting a book', () => {
     expect(idea.guess).toBe('Open with the product.')
     expect(idea.gap).toBe('You began with the product.')
     await finish(db, opened.ideaId, idea.feedback!.cards)
-    o = updateRow(db, o.rows[0].id, { applied: 'Rewrote the first screen.' })
+    o = await updateRow(db, o.rows[0].id, { applied: 'Rewrote the first screen.' })
     expect(o.rows[0].color).toBe('green')
     expect(o.rows[0].sureWrong).toBe(false)
     expect(o.rows[0].explanation).toContain('reader already wants')
@@ -89,24 +89,24 @@ describe('starting a book', () => {
     await expect(startOrientation(db, tutor, { ...goal, baseline: 'too short' })).rejects.toThrow(/recent moment/)
     const first = await startOrientation(db, tutor, { ...goal, baseline: 'A client asked for a price and I halved it before answering them.' })
     expect(tutor.prompts[0]).toContain('I halved it before answering')
-    expect(listBooks(db)[0].stage).toBe('starting')
+    expect((await listBooks(db))[0].stage).toBe('starting')
     await expect(startOrientation(db, tutor, { ...goal, baseline: first.baseline })).rejects.toThrow(/already started/)
     const second = await startOrientation(db, tutor, { ...goal, anchor: 'Send proposals sooner', baseline: first.baseline, replace: true })
     expect(second.anchor).toBe('Send proposals sooner')
     await expect(startOrientation(db, tutor, { ...goal, baseline: first.baseline, replace: true })).rejects.toThrow(/unexpected tutor call/)
-    expect(db.prepare('SELECT COUNT(*) AS n FROM orientations').get()).toEqual({ n: 1 }) // a failed change keeps what was there
+    expect(await db.get('SELECT COUNT(*) AS n FROM orientations')).toEqual({ n: 1 }) // a failed change keeps what was there
   })
 
   it('opens a book in its own deck, making one only when it has none', async () => {
     const { db, deck, book } = await setup()
-    expect(bookDeck(db, book)).toBe(deck)
-    setDeckBooks(db, deck, [])
-    const made = bookDeck(db, book)
+    expect(await bookDeck(db, book)).toBe(deck)
+    await setDeckBooks(db, deck, [])
+    const made = await bookDeck(db, book)
     expect(made).not.toBe(deck)
-    expect(bookDeck(db, book)).toBe(made)
+    expect(await bookDeck(db, book)).toBe(made)
   })
 
-  it('keeps a reader’s own questions word for word, and finds the passage for a question added later', async () => {
+  it('keeps a reader\u2019s own questions word for word, and finds the passage for a question added later', async () => {
     const { db, deck, book } = await setup()
     const tutor = fakeTutor([{ ...prepared, kind: 'biography', rows: [prepared.rows[1], prepared.rows[0]] }, { rows: [], start_section: 9, reason: '', surprise_index: -1 }, { section: 1, passage_start: 'A specific claim behaves differently.', passage_end: 'is believed more readily.', rubric: ['x'] }])
     await expect(startOrientation(db, tutor, { deckId: deck, bookId: book, purpose: 'know', anchor: '', questions: ['only one'] })).rejects.toThrow(/two questions/)
@@ -115,11 +115,11 @@ describe('starting a book', () => {
     expect(o.rows[0].prompt).toBe('Why do facts persuade?')
     o = await answerCases(db, tutor, o.id, [{ rowId: o.rows[0].id, guess: 'I do not know', sure: false }])
     expect(o.suggest!.ord).toBe(1) // falls back to the first row with a passage
-    o = commit(db, chooseStart(db, o.id, 1).id, '')
-    o = addRow(db, o.id, 'What makes a claim believable?')
+    o = await commit(db, (await chooseStart(db, o.id, 1)).id, '')
+    o = await addRow(db, o.id, 'What makes a claim believable?')
     expect(o.rows[2].color).toBe('white')
     const opened = await openRow(db, tutor, o.rows[2].id)
-    const idea = db.prepare('SELECT guess, passage, purpose FROM ideas WHERE id = ?').get(opened.ideaId) as { guess: string | null; passage: string; purpose: string }
+    const idea = (await db.get<{ guess: string | null; passage: string; purpose: string }>('SELECT guess, passage, purpose FROM ideas WHERE id = ?', opened.ideaId))!
     expect(idea).toEqual({ guess: null, passage: P2, purpose: 'know' }) // guess comes first in the study screen
   })
 

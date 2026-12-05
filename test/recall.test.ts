@@ -3,9 +3,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { nameParts, parseBook, saveBook } from '../server/books.ts'
-import { openDb } from '../server/db.ts'
+import { openDb, type DB } from '../server/db.ts'
 import { deleteMark, getMark, saved, sectionMarks } from '../server/marks.ts'
 import { addCards, check, finishInfo, propose, recallStates } from '../server/recall.ts'
+import { createLocalFileStore } from '../server/storage.ts'
 import { next } from '../server/study.ts'
 import type { Tutor } from '../server/tutor.ts'
 
@@ -21,18 +22,19 @@ const passage = { points: [{ point: 'a target makes wind useful', met: true, hin
 
 async function setup(script: Record<string, unknown>[]) {
   const db = openDb(':memory:')
-  const book = saveBook(db, await parseBook('b.md', new TextEncoder().encode(BOOK)))
-  const text = (db.prepare('SELECT text FROM sections WHERE book_id = ? AND ord = 0').get(book) as { text: string }).text
+  const book = await saveBook(db, await parseBook('b.md', new TextEncoder().encode(BOOK)))
+  const text = (await db.get<{ text: string }>('SELECT text FROM sections WHERE book_id = ? AND ord = 0', book))!.text
   const prompts: string[] = []
   const tutor: Tutor = { mode: 'api', ask: async ({ prompt, schema }) => { prompts.push(prompt); const n = script.shift(); if (!n) throw new Error('tutor is away'); return schema.parse(n) } }
   const visuals = mkdtempSync(join(tmpdir(), 'ls-v-'))
   const mediaDir = join(mkdtempSync(join(tmpdir(), 'ls-m-')), 'media')
+  const store = createLocalFileStore(mediaDir, visuals)
   const at = { start: text.indexOf(P1), end: text.indexOf(P1) + P1.length }
-  return { ctx: { db, tutor, visuals, mediaDir }, db, book, text, prompts, at, two: { start: text.indexOf(P2), end: text.indexOf(P2) + P2.length } }
+  return { ctx: { db, tutor, store }, db, book, text, prompts, visuals, mediaDir, at, two: { start: text.indexOf(P2), end: text.indexOf(P2) + P2.length } }
 }
-const image = (db: ReturnType<typeof openDb>, dir: string, book: number, at: { start: number; end: number }) => {
+const image = async (db: DB, dir: string, book: number, at: { start: number; end: number }) => {
   writeFileSync(join(dir, 'p.jpg'), 'x')
-  return Number(db.prepare("INSERT INTO marks(book_id, section_ord, kind, start, end, by, what, file, created_at) VALUES(?,0,'visual',?,?,'ai','picture','p.jpg',1)").run(book, at.start, at.end).lastInsertRowid)
+  return db.insert("INSERT INTO marks(book_id, section_ord, kind, start, \"end\", by, what, file, created_at) VALUES(?,0,'visual',?,?,'ai','picture','p.jpg',1)", book, at.start, at.end)
 }
 const my = 'With a target, any wind can be used.'
 
@@ -48,8 +50,8 @@ describe('remembering a passage', () => {
 
   it('offers a quotation only when it is word for word, and the situation first when the book should change something', async () => {
     const { ctx, db, book, at, prompts } = await setup([{ ...passage, exact: 'Give a boat a port and {{c1::every wind}} helps.' }])
-    db.prepare("INSERT INTO decks(id, name, created_at) VALUES(1, 'd', 1)").run()
-    db.prepare("INSERT INTO orientations(deck_id, book_id, purpose, anchor, audience, baseline, kind, thesis, thesis_ord, created_at) VALUES(1, ?, 'change', 'Swing bigger', '', 'I priced it low', 'x', '', -1, 1)").run(book)
+    await db.run("INSERT INTO decks(id, name, created_at) VALUES(1, 'd', 1)")
+    await db.run("INSERT INTO orientations(deck_id, book_id, purpose, anchor, audience, baseline, kind, thesis, thesis_ord, created_at) VALUES(1, ?, 'change', 'Swing bigger', '', 'I priced it low', 'x', '', -1, 1)", book)
     const r = await check(ctx, { bookId: book, ord: 0, kind: 'passage', ...at, text: my })
     expect(r.proposals.map((p) => p.kind)).toEqual(['situation', 'idea'])
     expect(prompts[0]).toContain('I priced it low')
@@ -63,32 +65,32 @@ describe('remembering a passage', () => {
     expect(again.id).toBe(r.id)
     await expect(addCards(ctx, r.id, [{ ...r.proposals[0], back: ' ' }])).rejects.toThrow(/Both sides/)
     await expect(addCards(ctx, r.id, [r.proposals[0], { ...r.proposals[2], front: 'nothing hidden' }])).rejects.toThrow(/Hide at least one/)
-    expect(db.prepare('SELECT COUNT(*) AS n FROM notes').get()).toEqual({ n: 0 }) // all or nothing
+    expect(await db.get('SELECT COUNT(*) AS n FROM notes')).toEqual({ n: 0 }) // all or nothing
     const done = await addCards(ctx, r.id, [r.proposals[1]])
     expect(done).toMatchObject({ added: 1, cards: 1 })
     const { card } = await next(db, done.deck.id)
     expect(card!.type).toBe('case')
     expect(card!.origin).toEqual({ bookId: book, ord: 0, start: at.start, passage: P1, explanation: my })
     expect(card!.front + card!.back).not.toContain(P1)
-    const [m] = sectionMarks(db, book, 0) // the passage is now marked on the page
+    const [m] = await sectionMarks(db, book, 0) // the passage is now marked on the page
     expect(m).toMatchObject({ kind: 'highlight', by: 'me', cards: 1, quote: P1 })
-    expect(saved(db).items[0].mark.cards).toBe(1)
-    db.prepare('DELETE FROM books WHERE id = ?').run(book)
+    expect((await saved(db)).items[0].mark.cards).toBe(1)
+    await db.run('DELETE FROM books WHERE id = ?', book)
     expect((await next(db, done.deck.id)).card!.origin).toMatchObject({ bookId: null, passage: P1 }) // the card outlives the book
   })
 
   it('an image card keeps its own copy of the picture', async () => {
-    const { ctx, db, book, at } = await setup([passage])
-    const markId = image(db, ctx.visuals, book, at)
+    const { ctx, db, book, at, visuals, mediaDir } = await setup([passage])
+    const markId = await image(db, visuals, book, at)
     const r = await check(ctx, { bookId: book, ord: 0, kind: 'passage', ...at, text: my })
     const pic = r.proposals.find((p) => p.kind === 'image')!
     expect(pic).toMatchObject({ markId, back: 'A target makes any wind useful.' })
     const done = await addCards(ctx, r.id, [pic])
-    deleteMark({ db, dir: ctx.visuals }, markId)
-    expect(() => getMark(db, markId)).toThrow()
+    await deleteMark({ db, store: ctx.store }, markId)
+    await expect(getMark(db, markId)).rejects.toThrow()
     const { card } = await next(db, done.deck.id)
     const file = /\/media\/([\w.-]+)/.exec(card!.front)![1]
-    expect(existsSync(join(ctx.mediaDir, file))).toBe(true)
+    expect(existsSync(join(mediaDir, file))).toBe(true)
     await expect(addCards(ctx, r.id, [pic])).rejects.toThrow(/no longer there/)
   })
 })
@@ -109,8 +111,8 @@ describe('finishing a chapter', () => {
     const { groups } = await propose(ctx, r.id, [two, at])
     expect(groups.map((g) => [g.passage, g.options.map((o) => o.kind)])).toEqual([[P2, ['idea']], [P1, ['idea', 'situation']]])
     await addCards(ctx, r.id, [groups[0].options[0], groups[1].options[1]])
-    expect(recallStates(db, book)).toEqual([{ ord: 0, explained: true, cards: 2 }])
-    const info = finishInfo(db, book, 0)
+    expect(await recallStates(db, book)).toEqual([{ ord: 0, explained: true, cards: 2 }])
+    const info = await finishInfo(db, book, 0)
     expect(info).toMatchObject({ cards: 2, cap: 5, next: 1, last: { verdict: 'partly' } })
     expect(info.kept.map((k) => [k.quote, k.cards])).toEqual([[P1, 1], [P2, 1]])
     await expect(propose(ctx, r.id, [])).rejects.toThrow(/at least one/)

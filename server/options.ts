@@ -65,10 +65,10 @@ export function cleanOptions(input: Partial<DeckOptions>): Partial<DeckOptions> 
 type DeckRow = { id: number; parent_id: number | null; options: string | null }
 
 /** Options for a deck: its own, else the nearest ancestor's, else the defaults. */
-export function resolveOptions(db: DB, deckId: number): { options: DeckOptions; ownerId: number | null } {
+export async function resolveOptions(db: DB, deckId: number): Promise<{ options: DeckOptions; ownerId: number | null }> {
   let id: number | null = deckId
   for (let guard = 0; id !== null && guard < 50; guard++) {
-    const row = db.prepare('SELECT id, parent_id, options FROM decks WHERE id = ?').get(id) as DeckRow | undefined
+    const row: DeckRow | undefined = await db.get<DeckRow>('SELECT id, parent_id, options FROM decks WHERE id = ?', id)
     if (!row) break
     if (row.options) return { options: { ...DEFAULT_OPTIONS, ...JSON.parse(row.options) }, ownerId: row.id }
     id = row.parent_id

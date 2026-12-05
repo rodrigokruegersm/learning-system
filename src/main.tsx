@@ -7,6 +7,7 @@ import './styles.css'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter, Route, Routes } from 'react-router-dom'
+import { AuthGate } from './components/AuthGate.tsx'
 import { Add } from './pages/Add.tsx'
 import { Browse } from './pages/Browse.tsx'
 import { Deck } from './pages/Deck.tsx'
@@ -27,29 +28,31 @@ document.documentElement.dataset.theme = localStorage.getItem('theme') ?? 'light
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <BrowserRouter>
-      <Routes>
-        <Route path="/" element={<TodayPage />} />
-        <Route path="/decks" element={<Decks />} />
-        <Route path="/decks/new" element={<NewDeck />} />
-        <Route path="/decks/:id" element={<Deck />} />
-        <Route path="/learn/:deckId" element={<Learn />} />
-        <Route path="/orient/:deckId/:bookId" element={<Orient />} />
-        <Route path="/start/:bookId" element={<StartBook />} />
-        <Route path="/library" element={<Library />} />
-        <Route path="/library/add" element={<AddBook />} />
-        <Route path="/library/:id" element={<BookPage />} />
-        <Route path="/library/:id/read/:ord" element={<Reader />} />
-        <Route path="/library/:id/finish/:ord" element={<Finish />} />
-        <Route path="/saved" element={<Saved />} />
-        <Route path="/decks/:id/options" element={<DeckOptions />} />
-        <Route path="/study/:deckId" element={<Study />} />
-        <Route path="/add" element={<Add />} />
-        <Route path="/edit/:noteId" element={<Add />} />
-        <Route path="/browse" element={<Browse />} />
-        <Route path="/stats" element={<StatsPage />} />
-        <Route path="*" element={<TodayPage />} />
-      </Routes>
-    </BrowserRouter>
+    <AuthGate>
+      <BrowserRouter>
+        <Routes>
+          <Route path="/" element={<TodayPage />} />
+          <Route path="/decks" element={<Decks />} />
+          <Route path="/decks/new" element={<NewDeck />} />
+          <Route path="/decks/:id" element={<Deck />} />
+          <Route path="/learn/:deckId" element={<Learn />} />
+          <Route path="/orient/:deckId/:bookId" element={<Orient />} />
+          <Route path="/start/:bookId" element={<StartBook />} />
+          <Route path="/library" element={<Library />} />
+          <Route path="/library/add" element={<AddBook />} />
+          <Route path="/library/:id" element={<BookPage />} />
+          <Route path="/library/:id/read/:ord" element={<Reader />} />
+          <Route path="/library/:id/finish/:ord" element={<Finish />} />
+          <Route path="/saved" element={<Saved />} />
+          <Route path="/decks/:id/options" element={<DeckOptions />} />
+          <Route path="/study/:deckId" element={<Study />} />
+          <Route path="/add" element={<Add />} />
+          <Route path="/edit/:noteId" element={<Add />} />
+          <Route path="/browse" element={<Browse />} />
+          <Route path="/stats" element={<StatsPage />} />
+          <Route path="*" element={<TodayPage />} />
+        </Routes>
+      </BrowserRouter>
+    </AuthGate>
   </StrictMode>,
 )

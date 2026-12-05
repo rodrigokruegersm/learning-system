@@ -1,5 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync } from 'node:fs'
-import { extname, join } from 'node:path'
+import { extname } from 'node:path'
 import { z } from 'zod'
 import { bookDeck } from './books.ts'
 import type { DB } from './db.ts'
@@ -7,13 +6,14 @@ import { DATA_RULE, locate, normalize } from './learn.ts'
 import type { MarkRow } from './marks.ts'
 import { clozeNumbers, createNote } from './notes.ts'
 import { FACTS } from './orient.ts'
+import type { FileStore } from './storage.ts'
 import type { Tutor } from './tutor.ts'
 
 /**
  * Turning what was read into memory. The reader explains first, with the text out of sight. Only then
  * are cards offered, and they ask for the idea instead of showing the sentence again.
  */
-type Ctx = { db: DB; tutor: Tutor; visuals: string; mediaDir: string }
+type Ctx = { db: DB; tutor: Tutor; store: FileStore }
 export type CardKind = 'idea' | 'situation' | 'exact' | 'image'
 export type Proposal = { kind: CardKind; front: string; back: string; markId?: number; start: number; end: number; passage: string }
 export type Point = { point: string; met: boolean; hint: string; start?: number; end?: number; passage?: string }
@@ -76,14 +76,14 @@ const ChapterCheck = z.object({ points: z.array(P.extend({ start: z.string(), en
 const Proposed = z.object({ items: z.array(z.object({ index: z.number(), ...Cards })) })
 
 type Sec = { title: string; text: string; book: string; author: string }
-function section(db: DB, bookId: number, ord: number): Sec {
-  const s = db.prepare('SELECT s.title, s.text, b.title AS book, b.author FROM sections s JOIN books b ON b.id = s.book_id WHERE s.book_id = ? AND s.ord = ?').get(bookId, ord) as Sec | undefined
+async function section(db: DB, bookId: number, ord: number): Promise<Sec> {
+  const s = await db.get<Sec>('SELECT s.title, s.text, b.title AS book, b.author FROM sections s JOIN books b ON b.id = s.book_id WHERE s.book_id = ? AND s.ord = ?', bookId, ord)
   if (!s) throw new Error('That part of the book does not exist.')
   return s
 }
 type RecallRow = { id: number; book_id: number; section_ord: number; kind: 'passage' | 'chapter'; start: number; end: number; explanation: string; verdict: Verdict; points: string; tries: number; done_at: number | null }
-function getRecall(db: DB, id: number): RecallRow {
-  const r = db.prepare('SELECT * FROM recalls WHERE id = ?').get(id) as RecallRow | undefined
+async function getRecall(db: DB, id: number): Promise<RecallRow> {
+  const r = await db.get<RecallRow>('SELECT * FROM recalls WHERE id = ?', id)
   if (!r) throw new Error('That explanation no longer exists.')
   return r
 }
@@ -96,15 +96,21 @@ function range(text: string, start: unknown, end: unknown): [number, number] {
 }
 
 /** What the reader said they want from this book, in their words. Never more than that. */
-function about(db: DB, bookId: number): { text: string; purpose: string } {
-  const o = db.prepare('SELECT purpose, anchor, audience, baseline FROM orientations WHERE book_id = ? ORDER BY id DESC LIMIT 1').get(bookId) as { purpose: string; anchor: string; audience: string; baseline: string } | undefined
+async function about(db: DB, bookId: number): Promise<{ text: string; purpose: string }> {
+  const o = await db.get<{ purpose: string; anchor: string; audience: string; baseline: string }>('SELECT purpose, anchor, audience, baseline FROM orientations WHERE book_id = ? ORDER BY id DESC LIMIT 1', bookId)
   if (!o) return { text: '(nothing said)', purpose: '' }
-  const lines = o.purpose === 'change' ? [`Wants to change: ${o.anchor}`, `A moment they described: ${o.baseline}`, `What they hope for: ${o.audience}`] : o.purpose === 'apply' ? [`Has to make or decide: ${o.anchor}`, `For whom: ${o.audience}`] : [`Reads only to know and explain the subject: ${o.anchor}`]
+  const lines =
+    o.purpose === 'change'
+      ? [`Wants to change: ${o.anchor}`, `A moment they described: ${o.baseline}`, `What they hope for: ${o.audience}`]
+      : o.purpose === 'apply'
+        ? [`Has to make or decide: ${o.anchor}`, `For whom: ${o.audience}`]
+        : [`Reads only to know and explain the subject: ${o.anchor}`]
   return { text: lines.filter((l) => !/: $/.test(l)).join('\n').slice(0, 3000), purpose: o.purpose }
 }
 const head = (s: Sec) => `Book: ${s.book}${s.author ? ` by ${s.author}` : ''}\nChapter: ${s.title}`
 
-export const chapterCards = (db: DB, bookId: number, ord: number) => (db.prepare('SELECT COUNT(*) AS n FROM note_sources WHERE book_id = ? AND section_ord = ?').get(bookId, ord) as { n: number }).n
+export const chapterCards = async (db: DB, bookId: number, ord: number) =>
+  (await db.get<{ n: number }>('SELECT COUNT(*) AS n FROM note_sources WHERE book_id = ? AND section_ord = ?', bookId, ord))!.n
 
 /** Cards that can be used as they are. A quotation that is not word for word in the passage is dropped. */
 function usable(c: { idea: { front: string; back: string }; situation: { front: string; back: string }; exact: string }, at: { start: number; end: number; passage: string }): Proposal[] {
@@ -118,14 +124,20 @@ function usable(c: { idea: { front: string; back: string }; situation: { front: 
 }
 
 const images = (db: DB, bookId: number, ord: number, start: number, end: number) =>
-  db.prepare("SELECT id, title FROM marks WHERE book_id = ? AND section_ord = ? AND kind = 'visual' AND status = 'ready' AND file <> '' AND start < ? AND end > ? ORDER BY id DESC").all(bookId, ord, end, start) as { id: number; title: string }[]
+  db.all<{ id: number; title: string }>(
+    "SELECT id, title FROM marks WHERE book_id = ? AND section_ord = ? AND kind = 'visual' AND status = 'ready' AND file <> '' AND start < ? AND \"end\" > ? ORDER BY id DESC",
+    bookId,
+    ord,
+    end,
+    start,
+  )
 
 export async function check({ db, tutor }: Ctx, input: CheckInput, now = Date.now()) {
-  const sec = section(db, input.bookId, input.ord)
+  const sec = await section(db, input.bookId, input.ord)
   const text = String(input.text ?? '').trim().slice(0, 8000)
   if (text.length < 15) throw new Error('Explain it in a sentence or two first.')
-  const old = input.id ? getRecall(db, input.id) : null
-  const you = about(db, input.bookId)
+  const old = input.id ? await getRecall(db, input.id) : null
+  const you = await about(db, input.bookId)
   const learner = `<learner>\n${text}\n</learner>`
   let points: Point[]
   let verdictNow: Verdict
@@ -141,13 +153,17 @@ export async function check({ db, tutor }: Ctx, input: CheckInput, now = Date.no
   } else {
     at = range(sec.text, input.start, input.end)
     const passage = sec.text.slice(...at)
-    const r = await tutor.ask({ system: PASSAGE_SYSTEM, schema: PassageCheck, prompt: `${head(sec)}\n\nWhat the reader told you they want from this book:\n<learner>\n${you.text}\n</learner>\n\n<passage>\n${passage}\n</passage>\n\nTheir explanation, from memory:\n${learner}` })
+    const r = await tutor.ask({
+      system: PASSAGE_SYSTEM,
+      schema: PassageCheck,
+      prompt: `${head(sec)}\n\nWhat the reader told you they want from this book:\n<learner>\n${you.text}\n</learner>\n\n<passage>\n${passage}\n</passage>\n\nTheir explanation, from memory:\n${learner}`,
+    })
     points = r.points.slice(0, 4).map((p) => ({ ...p, hint: p.met ? '' : p.hint }))
     verdictNow = r.verdict
     const where = { start: at[0], end: at[1], passage }
     proposals = usable(r, where)
     const back = r.image.back.trim() || r.idea.back.trim()
-    for (const m of images(db, input.bookId, input.ord, at[0], at[1])) proposals.push({ kind: 'image', front: 'What idea does this picture stand for, and why does it hold?', back, markId: m.id, ...where })
+    for (const m of await images(db, input.bookId, input.ord, at[0], at[1])) proposals.push({ kind: 'image', front: 'What idea does this picture stand for, and why does it hold?', back, markId: m.id, ...where })
     // For a book that should change what they do, the moment it decides comes first.
     if (you.purpose === 'change' || you.purpose === 'apply') proposals.sort((a, b) => Number(b.kind === 'situation') - Number(a.kind === 'situation'))
   }
@@ -156,12 +172,19 @@ export async function check({ db, tutor }: Ctx, input: CheckInput, now = Date.no
   if (points.every((p) => p.met)) verdictNow = 'solid'
   else if (verdictNow === 'solid') verdictNow = 'partly'
   let id = old?.id
-  if (old) db.prepare('UPDATE recalls SET explanation = ?, verdict = ?, points = ?, tries = tries + 1 WHERE id = ?').run(text, verdictNow, JSON.stringify(points), old.id)
+  if (old) await db.run('UPDATE recalls SET explanation = ?, verdict = ?, points = ?, tries = tries + 1 WHERE id = ?', text, verdictNow, JSON.stringify(points), old.id)
   else
-    id = Number(
-      db
-        .prepare('INSERT INTO recalls(book_id, section_ord, kind, start, end, explanation, verdict, points, created_at) VALUES(?,?,?,?,?,?,?,?,?)')
-        .run(input.bookId, input.ord, input.kind === 'chapter' ? 'chapter' : 'passage', at[0], at[1], text, verdictNow, JSON.stringify(points), now).lastInsertRowid,
+    id = await db.insert(
+      'INSERT INTO recalls(book_id, section_ord, kind, start, "end", explanation, verdict, points, created_at) VALUES(?,?,?,?,?,?,?,?,?)',
+      input.bookId,
+      input.ord,
+      input.kind === 'chapter' ? 'chapter' : 'passage',
+      at[0],
+      at[1],
+      text,
+      verdictNow,
+      JSON.stringify(points),
+      now,
     )
   return {
     id: id!,
@@ -169,94 +192,127 @@ export async function check({ db, tutor }: Ctx, input: CheckInput, now = Date.no
     // What was missed is never spelled out, only pointed at. The reader goes back for it.
     points: points.map((p) => ({ ...p, point: p.met ? p.point : '' })),
     proposals,
-    cards: chapterCards(db, input.bookId, input.ord),
+    cards: await chapterCards(db, input.bookId, input.ord),
     cap: CHAPTER_CARDS,
   }
 }
 
 export async function propose({ db, tutor }: Ctx, id: number, picks: { start: number; end: number }[]) {
-  const r = getRecall(db, id)
-  const sec = section(db, r.book_id, r.section_ord)
+  const r = await getRecall(db, id)
+  const sec = await section(db, r.book_id, r.section_ord)
   const spans = picks.slice(0, 8).map((p) => range(sec.text, p.start, p.end))
   if (!spans.length) throw new Error('Choose at least one passage.')
   const res = await tutor.ask({
     system: PROPOSE_SYSTEM,
     schema: Proposed,
-    prompt: `${head(sec)}\n\nWhat the reader told you they want from this book:\n<learner>\n${about(db, r.book_id).text}\n</learner>\n\nTheir explanation of the chapter:\n<learner>\n${r.explanation}\n</learner>\n\n${spans.map((s, i) => `Passage ${i}:\n<passage>\n${sec.text.slice(...s)}\n</passage>`).join('\n\n')}`,
+    prompt: `${head(sec)}\n\nWhat the reader told you they want from this book:\n<learner>\n${(await about(db, r.book_id)).text}\n</learner>\n\nTheir explanation of the chapter:\n<learner>\n${r.explanation}\n</learner>\n\n${spans.map((s, i) => `Passage ${i}:\n<passage>\n${sec.text.slice(...s)}\n</passage>`).join('\n\n')}`,
     timeoutMs: LONG_CALL,
   })
-  return {
-    groups: spans.map(([start, end], i) => {
+  const groups = await Promise.all(
+    spans.map(async ([start, end], i) => {
       const at = { start, end, passage: sec.text.slice(start, end) }
       const item = res.items.find((x) => x.index === i)
       const options = item ? usable(item, at) : []
-      if (item) for (const m of images(db, r.book_id, r.section_ord, start, end)) options.push({ kind: 'image', front: 'What idea does this picture stand for, and why does it hold?', back: item.idea.back.trim(), markId: m.id, ...at })
+      if (item) {
+        for (const m of await images(db, r.book_id, r.section_ord, start, end)) {
+          options.push({ kind: 'image', front: 'What idea does this picture stand for, and why does it hold?', back: item.idea.back.trim(), markId: m.id, ...at })
+        }
+      }
       return { ...at, options }
     }),
-  }
+  )
+  return { groups }
 }
 
 const TYPE = { idea: 'basic', situation: 'case', exact: 'cloze', image: 'image' } as const
 
-export async function addCards({ db, visuals, mediaDir }: Ctx, id: number, cards: CardInput[], now = Date.now()) {
-  const r = getRecall(db, id)
-  const sec = section(db, r.book_id, r.section_ord)
+export async function addCards({ db, store }: Ctx, id: number, cards: CardInput[], now = Date.now()) {
+  const r = await getRecall(db, id)
+  const sec = await section(db, r.book_id, r.section_ord)
   if (!cards.length) throw new Error('Choose a card first.')
-  const deckId = bookDeck(db, r.book_id)
+  const deckId = await bookDeck(db, r.book_id)
   // Everything is checked before anything is written, so a bad card never leaves half of them added.
-  const ready = cards.slice(0, 10).map((c, i) => {
+  const ready: { type: (typeof TYPE)[CardKind]; fields: Record<string, string>; start: number; end: number }[] = []
+  for (let i = 0; i < Math.min(cards.length, 10); i++) {
+    const c = cards[i]
     if (!TYPE[c.kind]) throw new Error('Unknown card type.')
     const [start, end] = range(sec.text, c.start, c.end)
     const fields: Record<string, string> = c.kind === 'exact' ? { Text: c.front, Extra: c.back ?? '' } : { Front: c.front ?? '', Back: c.back ?? '' }
-    if (c.kind === 'exact' ? !clozeNumbers(c.front ?? '').length : !c.front?.trim() || !c.back?.trim()) throw new Error(c.kind === 'exact' ? 'Hide at least one word, like {{c1::this}}.' : 'Both sides of the card need something on them.')
-    if (c.kind === 'image') {
-      const m = db.prepare("SELECT * FROM marks WHERE id = ? AND kind = 'visual' AND book_id = ?").get(Number(c.markId), r.book_id) as MarkRow | undefined
-      if (!m?.file || !existsSync(join(visuals, m.file))) throw new Error('That image is no longer there.')
-      // The card keeps its own copy: removing the image from the page must not break a review.
-      mkdirSync(mediaDir, { recursive: true })
-      fields.Image = `mark-${m.id}-${now}-${i}${extname(m.file)}`
-      copyFileSync(join(visuals, m.file), join(mediaDir, fields.Image))
+    if (c.kind === 'exact' ? !clozeNumbers(c.front ?? '').length : !c.front?.trim() || !c.back?.trim()) {
+      throw new Error(c.kind === 'exact' ? 'Hide at least one word, like {{c1::this}}.' : 'Both sides of the card need something on them.')
     }
-    return { type: TYPE[c.kind], fields, start, end }
-  })
+    if (c.kind === 'image') {
+      const m = await db.get<MarkRow>("SELECT * FROM marks WHERE id = ? AND kind = 'visual' AND book_id = ?", Number(c.markId), r.book_id)
+      if (!m?.file) throw new Error('That image is no longer there.')
+      // The card keeps its own copy: removing the image from the page must not break a review.
+      fields.Image = `mark-${m.id}-${now}-${i}${extname(m.file)}`
+      const ok = await store.copyVisualToMedia(m.file, fields.Image)
+      if (!ok) throw new Error('That image is no longer there.')
+    }
+    ready.push({ type: TYPE[c.kind], fields, start, end })
+  }
   const explanation = r.kind === 'passage' ? r.explanation : ''
   for (const [i, c] of ready.entries()) {
     const { noteId } = await createNote(db, { type: c.type, deckId, fields: c.fields, source: `${sec.book}, ${sec.title}`, tags: 'reading' }, now + i)
-    db.prepare('INSERT INTO note_sources(note_id, book_id, section_ord, start, end, passage, explanation) VALUES(?,?,?,?,?,?,?)').run(noteId, r.book_id, r.section_ord, c.start, c.end, sec.text.slice(c.start, c.end), explanation)
+    await db.run('INSERT INTO note_sources(note_id, book_id, section_ord, start, "end", passage, explanation) VALUES(?,?,?,?,?,?,?)', noteId, r.book_id, r.section_ord, c.start, c.end, sec.text.slice(c.start, c.end), explanation)
     // What became a card is marked on the page, unless the reader already marked it.
-    const marked = db.prepare("SELECT 1 FROM marks WHERE book_id = ? AND section_ord = ? AND kind <> 'ink' AND start < ? AND end > ?").get(r.book_id, r.section_ord, c.end, c.start)
-    if (!marked) db.prepare("INSERT INTO marks(book_id, section_ord, kind, start, end, quote, color, created_at) VALUES(?,?,'highlight',?,?,?,'yellow',?)").run(r.book_id, r.section_ord, c.start, c.end, sec.text.slice(c.start, c.end), now)
+    const marked = await db.get("SELECT 1 FROM marks WHERE book_id = ? AND section_ord = ? AND kind <> 'ink' AND start < ? AND \"end\" > ?", r.book_id, r.section_ord, c.end, c.start)
+    if (!marked) await db.run("INSERT INTO marks(book_id, section_ord, kind, start, \"end\", quote, color, created_at) VALUES(?,?,'highlight',?,?,?,'yellow',?)", r.book_id, r.section_ord, c.start, c.end, sec.text.slice(c.start, c.end), now)
   }
-  db.prepare('UPDATE recalls SET done_at = ? WHERE id = ?').run(now, id)
-  const deck = db.prepare('SELECT name FROM decks WHERE id = ?').get(deckId) as { name: string }
-  return { added: ready.length, cards: chapterCards(db, r.book_id, r.section_ord), cap: CHAPTER_CARDS, deck: { id: deckId, name: deck.name } }
+  await db.run('UPDATE recalls SET done_at = ? WHERE id = ?', now, id)
+  const deck = (await db.get<{ name: string }>('SELECT name FROM decks WHERE id = ?', deckId))!
+  return { added: ready.length, cards: await chapterCards(db, r.book_id, r.section_ord), cap: CHAPTER_CARDS, deck: { id: deckId, name: deck.name } }
 }
 
 /** A chapter explained without adding any card still counts as explained. */
-export function skipCards(db: DB, id: number, now = Date.now()) {
-  db.prepare('UPDATE recalls SET done_at = ? WHERE id = ?').run(now, getRecall(db, id).id)
+export async function skipCards(db: DB, id: number, now = Date.now()): Promise<void> {
+  const r = await getRecall(db, id)
+  await db.run('UPDATE recalls SET done_at = ? WHERE id = ?', now, r.id)
 }
 
 /** What the end of a chapter needs: the passages the reader kept, and how the last attempt went. */
-export function finishInfo(db: DB, bookId: number, ord: number) {
-  const sec = section(db, bookId, ord)
-  const kept = db.prepare("SELECT id, kind, start, end, quote, color, body, title FROM marks WHERE book_id = ? AND section_ord = ? AND kind <> 'ink' AND status = 'ready' ORDER BY start, id").all(bookId, ord) as { id: number; kind: string; start: number; end: number; quote: string; color: string; body: string; title: string }[]
+export async function finishInfo(db: DB, bookId: number, ord: number) {
+  const [sec, kept, last, endRow, you, cCards] = await Promise.all([
+    section(db, bookId, ord),
+    db.all<{ id: number; kind: string; start: number; end: number; quote: string; color: string; body: string; title: string }>(
+      "SELECT id, kind, start, \"end\", quote, color, body, title FROM marks WHERE book_id = ? AND section_ord = ? AND kind <> 'ink' AND status = 'ready' ORDER BY start, id",
+      bookId,
+      ord,
+    ),
+    db.get<{ explanation: string; verdict: Verdict; done_at: number | null }>("SELECT explanation, verdict, done_at FROM recalls WHERE book_id = ? AND section_ord = ? AND kind = 'chapter' ORDER BY id DESC LIMIT 1", bookId, ord),
+    db.get<{ n: number }>('SELECT MAX(ord) AS n FROM sections WHERE book_id = ?', bookId),
+    about(db, bookId),
+    chapterCards(db, bookId, ord),
+  ])
   // One passage can carry a highlight, an answer and an image. It is offered once.
   const seen = new Map<string, (typeof kept)[number] & { image: number | null; cards: number }>()
   for (const m of kept) {
     const key = `${m.start}:${m.end}`
     const was = seen.get(key)
     if (was) was.image ??= m.kind === 'visual' ? m.id : null
-    else seen.set(key, { ...m, image: m.kind === 'visual' ? m.id : null, cards: (db.prepare('SELECT COUNT(*) AS n FROM note_sources WHERE book_id = ? AND section_ord = ? AND start < ? AND end > ?').get(bookId, ord, m.end, m.start) as { n: number }).n })
+    else {
+      const n = (await db.get<{ n: number }>('SELECT COUNT(*) AS n FROM note_sources WHERE book_id = ? AND section_ord = ? AND start < ? AND "end" > ?', bookId, ord, m.end, m.start))!.n
+      seen.set(key, { ...m, image: m.kind === 'visual' ? m.id : null, cards: n })
+    }
   }
-  const last = db.prepare("SELECT explanation, verdict, done_at FROM recalls WHERE book_id = ? AND section_ord = ? AND kind = 'chapter' ORDER BY id DESC LIMIT 1").get(bookId, ord) as { explanation: string; verdict: Verdict; done_at: number | null } | undefined
-  const end = (db.prepare('SELECT MAX(ord) AS n FROM sections WHERE book_id = ?').get(bookId) as { n: number }).n
-  return { book: { id: bookId, title: sec.book }, title: sec.title, purpose: about(db, bookId).purpose, kept: [...seen.values()].filter((k) => k.end - k.start <= MAX_PASSAGE), cards: chapterCards(db, bookId, ord), cap: CHAPTER_CARDS, last: last ? { verdict: last.verdict, at: last.done_at } : null, next: ord < end ? ord + 1 : null }
+  const end = endRow!.n
+  return {
+    book: { id: bookId, title: sec.book },
+    title: sec.title,
+    purpose: you.purpose,
+    kept: [...seen.values()].filter((k) => k.end - k.start <= MAX_PASSAGE),
+    cards: cCards,
+    cap: CHAPTER_CARDS,
+    last: last ? { verdict: last.verdict, at: last.done_at } : null,
+    next: ord < end ? ord + 1 : null,
+  }
 }
 
 /** For the contents page: which chapters were explained, and how many cards each gave. */
-export function recallStates(db: DB, bookId: number) {
-  const cards = db.prepare('SELECT section_ord AS ord, COUNT(*) AS n FROM note_sources WHERE book_id = ? GROUP BY section_ord').all(bookId) as { ord: number; n: number }[]
-  const done = db.prepare("SELECT DISTINCT section_ord AS ord FROM recalls WHERE book_id = ? AND kind = 'chapter' AND done_at IS NOT NULL").all(bookId) as { ord: number }[]
+export async function recallStates(db: DB, bookId: number) {
+  const [cards, done] = await Promise.all([
+    db.all<{ ord: number; n: number }>('SELECT section_ord AS ord, COUNT(*) AS n FROM note_sources WHERE book_id = ? GROUP BY section_ord', bookId),
+    db.all<{ ord: number }>("SELECT DISTINCT section_ord AS ord FROM recalls WHERE book_id = ? AND kind = 'chapter' AND done_at IS NOT NULL", bookId),
+  ])
   return [...new Set([...cards, ...done].map((x) => x.ord))].map((ord) => ({ ord, explained: done.some((d) => d.ord === ord), cards: cards.find((c) => c.ord === ord)?.n ?? 0 }))
 }
