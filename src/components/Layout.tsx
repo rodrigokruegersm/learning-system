@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { Link, NavLink } from 'react-router-dom'
+import { api, type Progress } from '../api.ts'
 import { useAuth } from './AuthGate.tsx'
 
 const NAV: [string, string][] = [
@@ -21,9 +22,32 @@ export function useTheme() {
   return { theme, toggle: () => setTheme((t) => (t === 'dark' ? 'light' : 'dark')) }
 }
 
+export function useProgress() {
+  const [progress, setProgress] = useState<Progress | null>(null)
+  useEffect(() => {
+    let alive = true
+    const load = () => {
+      api.progress().then(
+        (p) => {
+          if (alive) setProgress(p)
+        },
+        () => undefined,
+      )
+    }
+    load()
+    window.addEventListener('progress:updated', load)
+    return () => {
+      alive = false
+      window.removeEventListener('progress:updated', load)
+    }
+  }, [])
+  return progress
+}
+
 export function Layout({ width = 'w-880', children }: { width?: string; children: ReactNode }) {
   const { theme, toggle } = useTheme()
   const { authRequired, logout } = useAuth()
+  const progress = useProgress()
   return (
     <div className="app">
       <header className="topbar">
@@ -39,6 +63,22 @@ export function Layout({ width = 'w-880', children }: { width?: string; children
           ))}
         </nav>
         <div className="row gap-8">
+          {progress && (
+            <Link
+              to="/"
+              className={`nav-streak ${progress.completedToday ? 'lit' : 'pending'}`}
+              title={
+                progress.completedToday
+                  ? `${progress.streak}-day streak active! ${progress.totalXp} XP · Lv ${progress.level.number} ${progress.level.title}`
+                  : `Complete 1 goal today to light your flame (${progress.totalXp} XP)`
+              }
+            >
+              <span aria-hidden="true">🔥</span>
+              <span className="num">{progress.streak}</span>
+              <span className="nav-xp-sep" aria-hidden="true">·</span>
+              <span className="small num">Lv {progress.level.number}</span>
+            </Link>
+          )}
           <button className="btn quiet" onClick={toggle}>
             {theme === 'dark' ? 'Light' : 'Dark'}
           </button>

@@ -19,6 +19,7 @@ import { createNote, updateCardSides, updateNote, type NoteFields, type NoteType
 import { answerCard, bulk, counts, next, undo, type BulkAction } from './study.ts'
 import { browse } from './browse.ts'
 import { stats } from './stats.ts'
+import { getProgress, parseDay, recordActivity, type ActivityKind } from './progress.ts'
 import { findAnkiProfiles, importAnki } from './anki-import.ts'
 import { newSched, type Rating } from './scheduler.ts'
 import { dayStart, DAY_MS } from './time.ts'
@@ -93,6 +94,7 @@ export function createApp(cfg: AppConfig) {
     const token = createSessionToken(user, cfg.auth.jwtSecret)
     const secure = c.req.header('x-forwarded-proto') === 'https' || c.req.url.startsWith('https://')
     c.header('set-cookie', buildSessionCookie(token, secure))
+    await recordActivity(db, { kind: 'login', day: parseDay(c.req.header('x-local-day')), label: 'Signed in', oncePerDay: true }).catch(() => undefined)
     return c.json({ ok: true, email: user.email })
   })
 
@@ -198,7 +200,12 @@ export function createApp(cfg: AppConfig) {
 
   app.post('/api/study/answer', async (c) => {
     const body = (await c.req.json()) as { cardId: number; rating: number; durationMs?: number }
-    return c.json(await answerCard(db, id(String(body.cardId)), body.rating as Rating, Date.now(), Math.max(0, Number(body.durationMs) || 0)))
+    const cardId = id(String(body.cardId))
+    const rating = body.rating as Rating
+    const res = await answerCard(db, cardId, rating, Date.now(), Math.max(0, Number(body.durationMs) || 0))
+    const xp = rating >= 3 ? 10 : rating === 2 ? 5 : 2
+    await recordActivity(db, { kind: 'card', day: parseDay(c.req.header('x-local-day')), xp, label: 'Reviewed a card', refId: cardId }).catch(() => undefined)
+    return c.json(res)
   })
 
   app.post('/api/study/suggest', async (c) => {
@@ -260,8 +267,43 @@ export function createApp(cfg: AppConfig) {
     return c.json(await stats(db, deckId, deckId ? (await resolveOptions(db, deckId)).options.desiredRetention : null))
   })
 
+  // ---- daily streak, XP & activity ----
+  app.get('/api/progress', async (c) => {
+    const day = parseDay(c.req.header('x-local-day'))
+    await recordActivity(db, { kind: 'login', day, label: 'Checked in', oncePerDay: true })
+    return c.json(await getProgress(db, day))
+  })
+
+  app.post('/api/activity', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      kind?: string
+      day?: string
+      xp?: number
+      label?: string
+      refId?: number | null
+      oncePerDay?: boolean
+      oncePerRefPerDay?: boolean
+    }
+    const allowed: ActivityKind[] = ['login', 'card', 'deck', 'passage', 'highlight', 'learning']
+    if (!body.kind || !allowed.includes(body.kind as ActivityKind)) throw new Problem('Unknown activity kind.')
+    const day = parseDay(body.day ?? c.req.header('x-local-day'))
+    return c.json(
+      await recordActivity(db, {
+        kind: body.kind as ActivityKind,
+        day,
+        xp: typeof body.xp === 'number' ? body.xp : undefined,
+        label: body.label,
+        refId: typeof body.refId === 'number' ? body.refId : null,
+        oncePerDay: !!body.oncePerDay,
+        oncePerRefPerDay: !!body.oncePerRefPerDay,
+      }),
+    )
+  })
+
   app.get('/api/today', async (c) => {
     const now = Date.now()
+    const day = parseDay(c.req.header('x-local-day'), now)
+    await recordActivity(db, { kind: 'login', day, label: 'Checked in', oncePerDay: true })
     const [tree, pace, days, books] = await Promise.all([
       deckTree(db),
       db.get<{ ms: number | null }>('SELECT AVG(duration_ms) AS ms FROM revlog WHERE imported = 0 AND duration_ms > 0 AND review_at >= ?', now - 30 * DAY_MS),
@@ -290,6 +332,7 @@ export function createApp(cfg: AppConfig) {
         .map((d) => ({ id: d.id, name: d.name, inProgress: d.openIdeaId !== null })),
       books,
       hasDecks: top.length > 0,
+      progress: await getProgress(db, day, now),
     })
   })
 
@@ -378,7 +421,11 @@ export function createApp(cfg: AppConfig) {
 
   // ---- marks on the page ----
   app.get('/api/books/:id/sections/:ord/marks', async (c) => c.json({ marks: await sectionMarks(db, (await bookOrFail(id(c.req.param('id')))).id, Number(c.req.param('ord'))) }))
-  app.post('/api/marks', async (c) => c.json(await addHighlight(db, await c.req.json())))
+  app.post('/api/marks', async (c) => {
+    const mark = await addHighlight(db, await c.req.json())
+    await recordActivity(db, { kind: 'highlight', day: parseDay(c.req.header('x-local-day')), xp: 15, label: 'Highlighted a passage', refId: mark.id }).catch(() => undefined)
+    return c.json(mark)
+  })
   app.post('/api/marks/ink', async (c) => c.json(await addInk(db, await c.req.json())))
   app.post('/api/marks/ai', async (c) => {
     const job = await askAi(marks, (await c.req.json()) as { bookId: number; ord: number; what: AiWhat; start: number; end: number; ask?: string; replyTo?: number })
@@ -414,7 +461,11 @@ export function createApp(cfg: AppConfig) {
 
   // ---- remembering ----
   const recall = { db, tutor, store }
-  app.post('/api/recall/check', async (c) => c.json(await check(recall, (await c.req.json()) as CheckInput)))
+  app.post('/api/recall/check', async (c) => {
+    const res = await check(recall, (await c.req.json()) as CheckInput)
+    await recordActivity(db, { kind: 'learning', day: parseDay(c.req.header('x-local-day')), xp: 30, label: 'Completed active recall', refId: res.id }).catch(() => undefined)
+    return c.json(res)
+  })
   app.post('/api/recall/:id/propose', async (c) => c.json(await propose(recall, id(c.req.param('id')), ((await c.req.json()) as { picks?: { start: number; end: number }[] }).picks ?? [])))
   app.post('/api/recall/:id/cards', async (c) => c.json(await addCards(recall, id(c.req.param('id')), ((await c.req.json()) as { cards?: CardInput[] }).cards ?? [])))
   app.post('/api/recall/:id/done', async (c) => {
@@ -438,7 +489,10 @@ export function createApp(cfg: AppConfig) {
   })
   app.post('/api/learn/ideas/:id/finish', async (c) => {
     const body = (await c.req.json()) as { cards?: ProposedCard[] }
-    return c.json(await finish(db, id(c.req.param('id')), body.cards ?? []))
+    const ideaId = id(c.req.param('id'))
+    const res = await finish(db, ideaId, body.cards ?? [])
+    await recordActivity(db, { kind: 'learning', day: parseDay(c.req.header('x-local-day')), xp: 30, label: 'Finished a learning idea', refId: ideaId }).catch(() => undefined)
+    return c.json(res)
   })
   app.post('/api/learn/ideas/:id/skip', async (c) => {
     await skipIdea(db, id(c.req.param('id')))

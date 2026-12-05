@@ -58,6 +58,8 @@ export function Study() {
   const [session, setSession] = useState<SessionSnap>(EMPTY_SESSION)
   const [initialTotal, setInitialTotal] = useState<number>(0)
   const [roundComplete, setRoundComplete] = useState(false)
+  const [dailyStreak, setDailyStreak] = useState<number | null>(null)
+  const roundLoggedRef = useRef(false)
   const [hasBonusRound, setHasBonusRound] = useState(false)
   const [menu, setMenu] = useState(false)
   const [note, setNote] = useState<string | null>(null)
@@ -184,6 +186,7 @@ export function Study() {
   }
 
   const startBonusRound = async () => {
+    roundLoggedRef.current = false
     passedRef.current = new Set()
     history.current = []
     setSession(EMPTY_SESSION)
@@ -290,6 +293,20 @@ export function Study() {
   const isPerfect = session.answered > 0 && session.correct === session.answered
   const perfectBonus = isPerfect ? 25 : 0
   const finalXp = session.xp + perfectBonus
+  useEffect(() => {
+    if (!finished || session.answered === 0 || roundLoggedRef.current) return
+    roundLoggedRef.current = true
+    api
+      .logActivity({
+        kind: 'deck',
+        xp: isPerfect ? 35 : 25,
+        label: deckName ? `Finished ${deckName} round` : 'Finished a deck round',
+        refId: deckId,
+      })
+      .then((res) => setDailyStreak(res.progress.streak))
+      .catch(() => undefined)
+  }, [finished, session.answered, isPerfect, deckName, deckId])
+
   const liveStreak = picked ? (picked.correct ? session.streak + 1 : 0) : session.streak
   const liveXp = session.xp + (picked ? lastXp : 0)
 
@@ -357,15 +374,22 @@ export function Study() {
               </svg>
             </div>
             <div className="stack gap-8" style={{ alignItems: 'center' }}>
-              <span className="reward-tag">
-                {timeUp
-                  ? 'Session complete'
-                  : isPerfect
-                    ? 'Perfect round · +25 XP bonus'
-                    : session.answered > 0
-                      ? 'Round complete'
-                      : 'All caught up'}
-              </span>
+              <div className="row gap-8" style={{ justifyContent: 'center', flexWrap: 'wrap' }}>
+                <span className="reward-tag">
+                  {timeUp
+                    ? 'Session complete'
+                    : isPerfect
+                      ? 'Perfect round · +25 XP bonus'
+                      : session.answered > 0
+                        ? 'Round complete'
+                        : 'All caught up'}
+                </span>
+                {dailyStreak !== null && dailyStreak > 0 && (
+                  <span className="hud-pill streak hot">
+                    <span aria-hidden="true">🔥</span> {dailyStreak}-day streak
+                  </span>
+                )}
+              </div>
               <h1>
                 {timeUp
                   ? 'Time is up.'

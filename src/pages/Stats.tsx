@@ -11,6 +11,7 @@ export function StatsPage() {
   const deckId = Number(params.get('deck')) || null
   const decks = useLoad(api.decks, [])
   const { data: s, error } = useLoad(() => api.stats(deckId), [deckId])
+  const progress = useLoad(api.progress, [])
   const [tip, setTip] = useState<Tip>(null)
   const show = (text: string) => (e: React.MouseEvent) => setTip({ x: e.clientX, y: e.clientY, text })
   const hide = () => setTip(null)
@@ -40,6 +41,30 @@ export function StatsPage() {
         </select>
       </div>
       <Problem message={error} />
+      {progress.data && (
+        <section className="habit-strip" aria-label="Habit and streak overview">
+          <div className="score-tile highlight">
+            <span className="label">Current streak</span>
+            <span className="figure num">🔥 {progress.data.streak} {progress.data.streak === 1 ? 'day' : 'days'}</span>
+            <span className="small faint">Best: {progress.data.bestStreak} {progress.data.bestStreak === 1 ? 'day' : 'days'}</span>
+          </div>
+          <div className="score-tile">
+            <span className="label">Level {progress.data.level.number}</span>
+            <span className="figure num">{progress.data.totalXp} XP</span>
+            <span className="small faint">{progress.data.level.title}</span>
+          </div>
+          <div className="score-tile">
+            <span className="label">Active days</span>
+            <span className="figure num">{progress.data.totalActiveDays}</span>
+            <span className="small faint">Logged in {progress.data.totalLoginDays} {progress.data.totalLoginDays === 1 ? 'day' : 'days'}</span>
+          </div>
+          <div className="score-tile">
+            <span className="label">Milestones</span>
+            <span className="figure num">{progress.data.counts.passages + progress.data.counts.highlights + progress.data.counts.decks + progress.data.counts.learnings}</span>
+            <span className="small faint">{progress.data.counts.passages + progress.data.counts.highlights} passages · {progress.data.counts.decks} rounds · {progress.data.counts.learnings} learnings</span>
+          </div>
+        </section>
+      )}
       {s && (
         <>
           <div className="row" style={{ gap: 64, alignItems: 'flex-start' }}>

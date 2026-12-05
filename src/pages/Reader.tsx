@@ -19,21 +19,66 @@ function ReaderPage({ bookId, ord }: { bookId: number; ord: number }) {
   const [params] = useSearchParams()
   const back = params.get('back')
   const { data, error } = useLoad(() => api.section(bookId, ord), [bookId, ord])
+  const [readLogged, setReadLogged] = useState<string | null>(null)
+  const [loggingRead, setLoggingRead] = useState(false)
   const q = back ? `?back=${encodeURIComponent(back)}` : ''
+
+  // Automatically log reading a passage after 20s in a section (once per section per day).
+  useEffect(() => {
+    if (!data) return
+    const timer = window.setTimeout(() => {
+      api
+        .logActivity({
+          kind: 'passage',
+          xp: 15,
+          label: `Read ${data.title}`,
+          refId: bookId * 10_000 + ord,
+          oncePerRefPerDay: true,
+        })
+        .then((res) => {
+          if (res.logged) setReadLogged(`🔥 Passage logged · +${res.xp} XP · ${res.progress.streak}-day streak`)
+        })
+        .catch(() => undefined)
+    }, 20_000)
+    return () => window.clearTimeout(timer)
+  }, [data, bookId, ord])
+
+  const markPassageRead = async () => {
+    if (!data || loggingRead) return
+    setLoggingRead(true)
+    try {
+      const res = await api.logActivity({
+        kind: 'passage',
+        xp: 15,
+        label: `Read ${data.title}`,
+        refId: bookId * 10_000 + ord,
+      })
+      setReadLogged(`🔥 Passage logged · +${res.xp} XP · ${res.progress.streak}-day streak`)
+    } finally {
+      setLoggingRead(false)
+    }
+  }
+
   return (
     <Layout width="w-1040">
       <Problem message={error} />
       {data && (
         <>
-          <div className="stack gap-4">
-            <span className="label">
-              <Link to={back ?? `/library/${bookId}`}>{back ? 'Back to your session' : data.book.title}</Link>
-            </span>
-            <h2>{data.title}</h2>
+          <div className="between" style={{ alignItems: 'flex-end' }}>
+            <div className="stack gap-4">
+              <span className="label">
+                <Link to={back ?? `/library/${bookId}`}>{back ? 'Back to your session' : data.book.title}</Link>
+              </span>
+              <h2>{data.title}</h2>
+            </div>
+            {readLogged && <span className="hud-pill streak">{readLogged}</span>}
           </div>
           <Page bookId={bookId} ord={ord} text={data.text} jump={Number(params.get('mark')) || null} at={params.has('at') ? Number(params.get('at')) : null} />
-          <div className="row gap-12" style={{ paddingTop: 8 }}>
+          <div className="row gap-12" style={{ paddingTop: 8, flexWrap: 'wrap' }}>
             <Link className="btn primary" to={`/library/${bookId}/finish/${ord}`}>Finish this chapter</Link>
+            <button className="btn secondary" onClick={markPassageRead} disabled={loggingRead}>
+              {readLogged ? '✓ Passage logged' : 'Mark passage read (+15 XP)'}
+            </button>
             <span className="small faint">Shut the book, explain it, choose what to keep.</span>
           </div>
           <div className="between" style={{ paddingBottom: 88 }}>

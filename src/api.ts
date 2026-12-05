@@ -52,7 +52,28 @@ export type Stats = {
   answers: { label: string; count: number }[]
   totalCards: number
 }
-export type Today = { decks: { id: number; name: string; counts: Counts }[]; total: Counts; minutes: number; studiedDays: number; hasDecks: boolean; learn: { id: number; name: string; inProgress: boolean }[]; books: Book[] }
+export type ActivityKind = 'login' | 'card' | 'deck' | 'passage' | 'highlight' | 'learning'
+export type Progress = {
+  today: string
+  checkedInToday: boolean
+  completedToday: boolean
+  streak: number
+  bestStreak: number
+  totalActiveDays: number
+  totalLoginDays: number
+  totalXp: number
+  todayXp: number
+  level: { number: number; title: string; xpIntoLevel: number; xpForNext: number; pct: number }
+  week: { day: string; weekday: string; isToday: boolean; checkedIn: boolean; completed: boolean; xp: number }[]
+  quests: {
+    passage: { done: boolean; count: number }
+    deck: { done: boolean; cards: number; rounds: number }
+    learning: { done: boolean; count: number }
+  }
+  todayLog: { id: number; kind: ActivityKind; label: string; xp: number; at: number }[]
+  counts: { passages: number; decks: number; cards: number; learnings: number; highlights: number }
+}
+export type Today = { decks: { id: number; name: string; counts: Counts }[]; total: Counts; minutes: number; studiedDays: number; hasDecks: boolean; learn: { id: number; name: string; inProgress: boolean }[]; books: Book[]; progress: Progress }
 export type Note = { id: number; type: string; fields: Record<string, string>; source: string; tags: string; deckId: number | null; cards: { id: number; front: string; back: string }[] }
 export type ImportSummary = { decks: number; notes: number; cards: number; alreadyHad: number; media: number; reviews: number }
 
@@ -150,10 +171,21 @@ export type CheckResult = { id: number; verdict: 'solid' | 'partly' | 'not_yet';
 export type FinishInfo = { book: { id: number; title: string }; title: string; purpose: string; kept: { id: number; kind: string; start: number; end: number; quote: string; body: string; title: string; image: number | null; cards: number }[]; cards: number; cap: number; last: { verdict: string; at: number | null } | null; next: number | null }
 export type SavedItem = { type: 'highlight' | 'note' | 'visual' | 'drawing'; section: string; mark: Mark; under: string; strokes: Stroke[] }
 
+export function localDay(): string {
+  const d = new Date()
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+export function notifyProgressChanged() {
+  window.dispatchEvent(new Event('progress:updated'))
+}
+
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response
   try {
-    res = await fetch(path, { ...init, headers: typeof init?.body === 'string' ? { 'content-type': 'application/json' } : undefined })
+    const headers: Record<string, string> = { 'x-local-day': localDay() }
+    if (typeof init?.body === 'string') headers['content-type'] = 'application/json'
+    res = await fetch(path, { ...init, headers })
   } catch {
     throw new Error('The app is not responding. Check your connection and try again.')
   }
@@ -193,7 +225,11 @@ export const api = {
   updateDeck: (id: number, patch: { name?: string; options?: Partial<Options>; goal?: string; bookIds?: number[] }) => call<{ options: Options }>(`/api/decks/${id}`, body('PATCH', patch)),
   deleteDeck: (id: number) => call<{ deletedCards: number }>(`/api/decks/${id}`, { method: 'DELETE' }),
   next: (deckId: number) => call<Next>(`/api/study/${deckId}/next`),
-  answer: (cardId: number, rating: number, durationMs: number) => call<{ leech: boolean; suspended: boolean }>('/api/study/answer', body('POST', { cardId, rating, durationMs })),
+  answer: async (cardId: number, rating: number, durationMs: number) => {
+    const res = await call<{ leech: boolean; suspended: boolean }>('/api/study/answer', body('POST', { cardId, rating, durationMs }))
+    notifyProgressChanged()
+    return res
+  },
   undo: () => call<{ undone: { cardId: number; deckId: number } | null }>('/api/study/undo', { method: 'POST' }),
   createNote: (n: { type: string; deckId: number; fields: Record<string, string>; source: string; tags: string }) => call<{ noteId: number; cardIds: number[] }>('/api/notes', body('POST', n)),
   note: (id: number) => call<Note>(`/api/notes/${id}`),
@@ -203,6 +239,12 @@ export const api = {
   bulk: (ids: number[], action: string, deckId?: number) => call<{ changed: number }>('/api/cards/bulk', body('POST', { ids, action, deckId })),
   stats: (deckId: number | null) => call<Stats>(`/api/stats${deckId ? `?deck=${deckId}` : ''}`),
   today: () => call<Today>('/api/today'),
+  progress: () => call<Progress>('/api/progress'),
+  logActivity: async (a: { kind: ActivityKind; xp?: number; label?: string; refId?: number | null; oncePerDay?: boolean; oncePerRefPerDay?: boolean }) => {
+    const res = await call<{ logged: boolean; xp: number; progress: Progress }>('/api/activity', body('POST', a))
+    notifyProgressChanged()
+    return res
+  },
   anki: () => call<{ profiles: string[]; lastImport: string | null }>('/api/anki'),
   books: () => call<{ books: Book[] }>('/api/books'),
   openBook: (id: number) => call<{ deckId: number }>(`/api/books/${id}/open`, { method: 'POST' }),
@@ -219,7 +261,11 @@ export const api = {
   skipIdea: (id: number) => call<{ ok: true }>(`/api/learn/ideas/${id}/skip`, { method: 'POST' }),
   suggest: (cardId: number, answer: string) => call<{ rating: 1 | 2 | 3 | 4; reason: string }>('/api/study/suggest', body('POST', { cardId, answer })),
   marks: (bookId: number, ord: number) => call<{ marks: Mark[] }>(`/api/books/${bookId}/sections/${ord}/marks`),
-  addHighlight: (m: { bookId: number; ord: number; start: number; end: number; color: Color; body?: string }) => call<Mark>('/api/marks', body('POST', m)),
+  addHighlight: async (m: { bookId: number; ord: number; start: number; end: number; color: Color; body?: string }) => {
+    const res = await call<Mark>('/api/marks', body('POST', m))
+    notifyProgressChanged()
+    return res
+  },
   addInk: (m: { bookId: number; ord: number; anchor: string; stroke: Stroke }) => call<Mark>('/api/marks/ink', body('POST', m)),
   askAi: (m: { bookId: number; ord: number; what: AiWhat; start: number; end: number; ask?: string; replyTo?: number }) => call<{ id: number }>('/api/marks/ai', body('POST', m)),
   retryMark: (id: number) => call<{ id: number }>(`/api/marks/${id}/retry`, { method: 'POST' }),
