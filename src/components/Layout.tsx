@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { NavLink } from 'react-router-dom'
+import { Link, NavLink } from 'react-router-dom'
 import { useAuth } from './AuthGate.tsx'
 
 const NAV: [string, string][] = [
@@ -27,7 +27,10 @@ export function Layout({ width = 'w-880', children }: { width?: string; children
   return (
     <div className="app">
       <header className="topbar">
-        <span className="wordmark">Learning System</span>
+        <Link to="/" className="wordmark">
+          <img src="/favicon.svg" alt="" width={22} height={22} className="wordmark-icon" />
+          <span>Learning System</span>
+        </Link>
         <nav>
           {NAV.map(([to, label]) => (
             <NavLink key={to} to={to} end={to === '/'} className={({ isActive }) => (isActive ? 'active' : '')}>

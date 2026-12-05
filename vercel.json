@@ -9,6 +9,6 @@
   "rewrites": [
     { "source": "/api/(.*)", "destination": "/api/index" },
     { "source": "/media/(.*)", "destination": "/api/index" },
-    { "source": "/((?!assets/).*)", "destination": "/index.html" }
+    { "source": "/((?!assets/|favicon\\.svg|icon-192\\.png|apple-touch-icon\\.png|manifest\\.webmanifest).*)", "destination": "/index.html" }
   ]
 }

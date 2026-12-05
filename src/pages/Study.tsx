@@ -14,15 +14,33 @@ const GRADES: [1 | 2 | 3 | 4, string][] = [
 
 const LETTERS = ['A', 'B', 'C', 'D'] as const
 
+const CONFETTI = [
+  { left: '8%', delay: '0s', dur: '1.9s', color: '#F5B82E', rot: '18deg' },
+  { left: '16%', delay: '0.12s', dur: '2.2s', color: '#1B7A3E', rot: '-24deg' },
+  { left: '25%', delay: '0.05s', dur: '1.8s', color: '#1F5FD0', rot: '42deg' },
+  { left: '34%', delay: '0.18s', dur: '2.1s', color: '#E9773A', rot: '-35deg' },
+  { left: '43%', delay: '0.02s', dur: '2.0s', color: '#F5B82E', rot: '28deg' },
+  { left: '52%', delay: '0.15s', dur: '1.85s', color: '#2F9E58', rot: '-16deg' },
+  { left: '61%', delay: '0.08s', dur: '2.25s', color: '#1F5FD0', rot: '50deg' },
+  { left: '70%', delay: '0.2s', dur: '1.95s', color: '#E9773A', rot: '-40deg' },
+  { left: '79%', delay: '0.04s', dur: '2.1s', color: '#F5B82E', rot: '15deg' },
+  { left: '88%', delay: '0.14s', dur: '1.9s', color: '#2F9E58', rot: '-28deg' },
+  { left: '94%', delay: '0.1s', dur: '2.0s', color: '#1F5FD0', rot: '33deg' },
+  { left: '20%', delay: '0.24s', dur: '2.15s', color: '#F5B82E', rot: '-20deg' },
+  { left: '48%', delay: '0.22s', dur: '1.95s', color: '#E9773A', rot: '24deg' },
+  { left: '74%', delay: '0.26s', dur: '2.2s', color: '#2F9E58', rot: '-32deg' },
+] as const
+
 type SessionSnap = {
   answered: number
   correct: number
   streak: number
   bestStreak: number
   xp: number
+  passedIds: number[]
 }
 
-const EMPTY_SESSION: SessionSnap = { answered: 0, correct: 0, streak: 0, bestStreak: 0, xp: 0 }
+const EMPTY_SESSION: SessionSnap = { answered: 0, correct: 0, streak: 0, bestStreak: 0, xp: 0, passedIds: [] }
 
 export function Study() {
   useTheme()
@@ -33,17 +51,21 @@ export function Study() {
   const minutes = Number(params.get('minutes')) || 0
   const [next, setNext] = useState<Next | null>(null)
   const [deckName, setDeckName] = useState('')
+  const [linkedBook, setLinkedBook] = useState<{ id: number; at: number } | null>(null)
   const [revealed, setRevealed] = useState(false)
   const [pickedId, setPickedId] = useState<string | null>(null)
   const [lastXp, setLastXp] = useState<number>(0)
   const [session, setSession] = useState<SessionSnap>(EMPTY_SESSION)
   const [initialTotal, setInitialTotal] = useState<number>(0)
+  const [roundComplete, setRoundComplete] = useState(false)
+  const [hasBonusRound, setHasBonusRound] = useState(false)
   const [menu, setMenu] = useState(false)
   const [note, setNote] = useState<string | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   const [timeUp, setTimeUp] = useState(false)
   const [busy, setBusy] = useState(false)
   const shownAt = useRef(Date.now())
+  const passedRef = useRef<Set<number>>(new Set())
   const history = useRef<SessionSnap[]>([])
   const endAt = useRef(minutes ? Date.now() + minutes * 60_000 : 0)
 
@@ -62,7 +84,21 @@ export function Study() {
           return
         }
       }
+      // Once every card in the current round has been passed, stop on the reward screen instead of silently looping back through learn-ahead cards.
+      if (n.card && passedRef.current.has(n.card.id)) {
+        setNext(n)
+        setRoundComplete(true)
+        setHasBonusRound(true)
+        setRevealed(false)
+        setPickedId(null)
+        setLastXp(0)
+        setMenu(false)
+        setProblem(null)
+        return
+      }
       setNext(n)
+      setRoundComplete(false)
+      setHasBonusRound(false)
       const dueNow = n.counts.new + n.counts.learn + n.counts.review
       setInitialTotal((prev) => (prev === 0 && dueNow > 0 ? dueNow : prev))
       setRevealed(false)
@@ -78,11 +114,18 @@ export function Study() {
 
   useEffect(() => {
     setNext(null)
-    api.deck(deckId).then((d) => setDeckName(d.deck.fullName), () => undefined)
+    api.deck(deckId).then(
+      (d) => {
+        setDeckName(d.deck.fullName)
+        const b = d.books[0]
+        setLinkedBook(b ? { id: b.id, at: b.at } : null)
+      },
+      () => undefined,
+    )
     load()
   }, [deckId, load])
 
-  const card = next?.card ?? null
+  const card = roundComplete ? null : (next?.card ?? null)
   const choices = card?.choices ?? []
   const hasChoices = choices.length >= 2
   const picked = pickedId != null ? choices.find((c) => c.id === pickedId) ?? null : null
@@ -109,6 +152,11 @@ export function Study() {
     try {
       const res = await api.answer(card.id, rating, Date.now() - shownAt.current)
       history.current.push(session)
+      const nextPassed = new Set(passedRef.current)
+      if (rating >= 2) nextPassed.add(card.id)
+      else nextPassed.delete(card.id)
+      passedRef.current = nextPassed
+
       const wasCorrect = picked ? picked.correct : rating >= 3
       const nextStreak = wasCorrect ? session.streak + 1 : 0
       const xpGain = lastXp || (wasCorrect ? 10 + Math.min(session.streak, 5) * 5 : 2)
@@ -118,6 +166,7 @@ export function Study() {
         streak: nextStreak,
         bestStreak: Math.max(session.bestStreak, nextStreak),
         xp: session.xp + xpGain,
+        passedIds: [...nextPassed],
       })
       setNote(
         res.suspended
@@ -132,6 +181,18 @@ export function Study() {
     } finally {
       setBusy(false)
     }
+  }
+
+  const startBonusRound = async () => {
+    passedRef.current = new Set()
+    history.current = []
+    setSession(EMPTY_SESSION)
+    setInitialTotal(0)
+    setRoundComplete(false)
+    setHasBonusRound(false)
+    setTimeUp(false)
+    setNote(null)
+    await load()
   }
 
   const act = async (action: 'bury' | 'suspend' | 'delete') => {
@@ -153,7 +214,15 @@ export function Study() {
         return
       }
       const prev = history.current.pop()
-      if (prev) setSession(prev)
+      if (prev) {
+        passedRef.current = new Set(prev.passedIds)
+        setSession(prev)
+      } else {
+        passedRef.current.delete(res.undone.cardId)
+      }
+      setRoundComplete(false)
+      setHasBonusRound(false)
+      setTimeUp(false)
       setNote('Took back your last answer.')
       if (res.undone.deckId !== deckId && !all) nav(`/study/${res.undone.deckId}`)
       else await load()
@@ -213,12 +282,14 @@ export function Study() {
   )
 
   const counts = next?.counts
-  const remainingDue = counts ? counts.new + counts.learn + counts.review : 0
-  const progressDenom = Math.max(initialTotal, session.answered + remainingDue, 1)
-  const progressPct = Math.min(100, Math.round((session.answered / progressDenom) * 100))
-  const finished = timeUp || (next && !card)
+  const finished = timeUp || roundComplete || (next && !card)
+  const progressDenom = Math.max(initialTotal, session.passedIds.length, 1)
+  const progressPct = finished ? 100 : Math.min(100, Math.round((session.passedIds.length / progressDenom) * 100))
   const waitMin = next?.nextLearnAt ? Math.max(1, Math.round((next.nextLearnAt - Date.now()) / 60_000)) : 0
   const accuracyPct = session.answered > 0 ? Math.round((session.correct / session.answered) * 100) : null
+  const isPerfect = session.answered > 0 && session.correct === session.answered
+  const perfectBonus = isPerfect ? 25 : 0
+  const finalXp = session.xp + perfectBonus
   const liveStreak = picked ? (picked.correct ? session.streak + 1 : 0) : session.streak
   const liveXp = session.xp + (picked ? lastXp : 0)
 
@@ -229,7 +300,7 @@ export function Study() {
           {deckName || ' '}
         </Link>
         <div className="hud-progress" aria-label={`Session progress: ${progressPct}%`}>
-          <div className="hud-progress-fill" style={{ width: `${finished ? 100 : progressPct}%` }} />
+          <div className="hud-progress-fill" style={{ width: `${progressPct}%` }} />
         </div>
         <div className="hud-pills">
           {liveStreak > 0 && (
@@ -239,7 +310,7 @@ export function Study() {
           )}
           {liveXp > 0 && (
             <span className="hud-pill xp num" title="Session XP">
-              {liveXp} XP
+              {finished ? finalXp : liveXp} XP
             </span>
           )}
           {counts && card && (
@@ -253,19 +324,77 @@ export function Study() {
       </div>
 
       {finished && (
-        <div className="card-area">
-          <div className="stack gap-8">
-            <span className="label">{timeUp ? 'Session complete' : 'Deck clear'}</span>
-            <h1>{timeUp ? 'Time is up.' : session.answered > 0 ? 'Nice run.' : 'Finished for now.'}</h1>
-            <p className="muted">
-              {session.answered
-                ? `You reviewed ${session.answered} ${session.answered === 1 ? 'card' : 'cards'} this session.`
-                : 'Nothing was due.'}
-              {!timeUp && waitMin ? ` ${next!.counts.learn} ${next!.counts.learn === 1 ? 'card comes' : 'cards come'} back in about ${waitMin} ${waitMin === 1 ? 'minute' : 'minutes'}.` : ''}
-            </p>
+        <div className="card-area reward-screen">
+          {session.answered > 0 && (
+            <div className="confetti-layer" aria-hidden="true">
+              {CONFETTI.map((c, idx) => (
+                <span
+                  key={idx}
+                  className="confetti-piece"
+                  style={{
+                    left: c.left,
+                    background: c.color,
+                    animationDelay: c.delay,
+                    animationDuration: c.dur,
+                    transform: `rotate(${c.rot})`,
+                  }}
+                />
+              ))}
+            </div>
+          )}
+
+          <div className="reward-hero">
+            <div className={`reward-emblem ${isPerfect ? 'perfect' : ''}`} aria-hidden="true">
+              <svg width="40" height="40" viewBox="0 0 24 24" fill="none">
+                <path
+                  d="M7 4h10v5a5 5 0 0 1-10 0V4Z"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinejoin="round"
+                />
+                <path d="M7 6H4.5a2 2 0 0 0 0 4H7M17 6h2.5a2 2 0 0 1 0 4H17" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+                <path d="M12 14v4M8.5 20h7M10 18h4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+              </svg>
+            </div>
+            <div className="stack gap-8" style={{ alignItems: 'center' }}>
+              <span className="reward-tag">
+                {timeUp
+                  ? 'Session complete'
+                  : isPerfect
+                    ? 'Perfect round · +25 XP bonus'
+                    : session.answered > 0
+                      ? 'Round complete'
+                      : 'All caught up'}
+              </span>
+              <h1>
+                {timeUp
+                  ? 'Time is up.'
+                  : isPerfect
+                    ? 'Clean sweep!'
+                    : session.answered > 0
+                      ? 'Nice work!'
+                      : 'Nothing due right now.'}
+              </h1>
+              <p className="muted" style={{ maxWidth: 460 }}>
+                {session.answered > 0
+                  ? hasBonusRound
+                    ? `You cleared all ${session.passedIds.length} ${session.passedIds.length === 1 ? 'card' : 'cards'} in this round. Take a breather — or run one quick bonus pass to lock them in for tomorrow.`
+                    : `You finished ${session.answered} ${session.answered === 1 ? 'card' : 'cards'} and cleared your queue for now.`
+                  : 'All your cards are scheduled for later. Highlight more passages while reading to grow this deck.'}
+                {!timeUp && !hasBonusRound && waitMin > 0
+                  ? ` Next check-in in about ${waitMin} ${waitMin === 1 ? 'minute' : 'minutes'}.`
+                  : ''}
+              </p>
+            </div>
           </div>
+
           {session.answered > 0 && (
             <div className="score-grid">
+              <div className="score-tile highlight">
+                <span className="label">XP earned</span>
+                <span className="figure num">+{finalXp}</span>
+                <span className="small faint">{isPerfect ? 'Includes +25 perfect bonus' : 'Added to your session'}</span>
+              </div>
               <div className="score-tile">
                 <span className="label">Accuracy</span>
                 <span className="figure num">{accuracyPct}%</span>
@@ -274,26 +403,32 @@ export function Study() {
               <div className="score-tile">
                 <span className="label">Best streak</span>
                 <span className="figure num">{session.bestStreak}</span>
-                <span className="small faint">{session.bestStreak >= 3 ? 'On fire' : 'Keep building'}</span>
-              </div>
-              <div className="score-tile">
-                <span className="label">XP earned</span>
-                <span className="figure num">+{session.xp}</span>
-                <span className="small faint">This session</span>
+                <span className="small faint">{session.bestStreak >= 3 ? 'On fire 🔥' : 'Keep building'}</span>
               </div>
             </div>
           )}
-          <div className="row">
+
+          <div className="row reward-actions">
             <Link className="btn primary" to="/">
-              Done
+              Back to Home
             </Link>
-            {!timeUp && waitMin > 0 && (
+            {hasBonusRound && (
+              <button className="btn secondary" onClick={startBonusRound}>
+                Bonus round
+              </button>
+            )}
+            {linkedBook && (
+              <Link className="btn secondary" to={`/library/${linkedBook.id}/read/${linkedBook.at}`}>
+                Keep reading
+              </Link>
+            )}
+            {!timeUp && !hasBonusRound && waitMin > 0 && (
               <button className="btn secondary" onClick={load}>
                 Check again
               </button>
             )}
             {session.answered > 0 && (
-              <button className="btn quiet" onClick={() => { setTimeUp(false); undo() }}>
+              <button className="btn quiet" onClick={undo}>
                 Undo last answer
               </button>
             )}
@@ -302,7 +437,7 @@ export function Study() {
         </div>
       )}
 
-      {card && !timeUp && (
+      {card && !timeUp && !roundComplete && (
         <>
           <div className="card-area">
             <CardView html={card.front} css={card.css} className={revealed && !hasChoices && card.css == null ? 'small-q' : ''} />
@@ -440,7 +575,7 @@ export function Study() {
           </div>
         </>
       )}
-      {!next && !timeUp && <div className="card-area"><Problem message={problem} /></div>}
+      {!next && !timeUp && !roundComplete && <div className="card-area"><Problem message={problem} /></div>}
     </div>
   )
 }

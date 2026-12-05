@@ -369,3 +369,36 @@ mark.m-ai:hover { text-decoration-color: var(--i-blue); }
   .grade .btn { width: 100%; padding: 8px 6px; font-size: 13px; }
   .score-grid { grid-template-columns: 1fr; }
 }
+
+/* navbar icon */
+.topbar .wordmark { display: inline-flex; align-items: center; gap: 9px; font-weight: 600; }
+.wordmark-icon { border-radius: 5px; display: block; flex: none; }
+
+/* reward celebration screen */
+.reward-screen { position: relative; align-items: center; text-align: center; padding-top: 64px; gap: 28px; overflow: hidden; }
+.reward-hero { display: flex; flex-direction: column; align-items: center; gap: 18px; position: relative; z-index: 1; }
+.reward-emblem { width: 80px; height: 80px; border-radius: 22px; display: grid; place-items: center; background: var(--amber-bg); color: var(--amber); border: 1.5px solid color-mix(in srgb, var(--amber) 30%, transparent); animation: reward-enter 0.45s cubic-bezier(0.22, 1, 0.36, 1); }
+.reward-emblem.perfect { background: linear-gradient(135deg, #f9c942, #e09b0a); color: #141416; border-color: transparent; box-shadow: 0 12px 32px rgb(229 164 20 / 0.28); }
+.reward-tag { display: inline-flex; align-items: center; padding: 4px 12px; border-radius: 999px; font-size: 12px; line-height: 16px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; background: var(--amber-bg); color: var(--amber); }
+.reward-screen .score-grid { width: 100%; max-width: 620px; position: relative; z-index: 1; text-align: left; }
+.score-tile.highlight { background: var(--amber-bg); border-color: color-mix(in srgb, var(--amber) 35%, transparent); }
+.score-tile.highlight .figure { color: var(--amber); }
+.reward-actions { justify-content: center; flex-wrap: wrap; position: relative; z-index: 1; }
+
+.confetti-layer { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.confetti-piece { position: absolute; top: -14px; width: 8px; height: 14px; border-radius: 2px; opacity: 0; animation-name: confetti-fall; animation-timing-function: cubic-bezier(0.2, 0.7, 0.3, 1); animation-fill-mode: forwards; }
+
+@keyframes reward-enter {
+  0% { opacity: 0; transform: scale(0.76) translateY(8px); }
+  65% { opacity: 1; transform: scale(1.05) translateY(-2px); }
+  100% { opacity: 1; transform: scale(1) translateY(0); }
+}
+@keyframes confetti-fall {
+  0% { opacity: 0.95; transform: translateY(0) rotate(0deg); }
+  75% { opacity: 0.9; }
+  100% { opacity: 0; transform: translateY(340px) rotate(260deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .reward-emblem, .confetti-piece { animation: none !important; }
+  .confetti-layer { display: none; }
+}
