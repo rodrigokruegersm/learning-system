@@ -218,8 +218,9 @@ async function addBookFile(file: File): Promise<{ id: number; title: string; aut
 export const api = {
   authMe: () => call<{ authRequired: boolean; authenticated: boolean; email: string | null }>('/api/auth/me'),
   login: (email: string, password: string) => call<{ ok: true; email: string }>('/api/auth/login', body('POST', { email, password })),
-  sendCode: (email: string) => call<{ ok: true; email: string }>('/api/auth/code', body('POST', { email })),
-  verifyCode: (email: string, code: string) => call<{ ok: true; email: string }>('/api/auth/verify', body('POST', { email, code })),
+  sendLink: (email: string) => call<{ ok: true; requestId: string }>('/api/auth/link', body('POST', { email })),
+  approveLink: (requestId: string, accessToken: string, here: boolean) => call<{ ok: true; email: string }>('/api/auth/link/approve', body('POST', { requestId, accessToken, here })),
+  claimLink: (requestId: string) => call<{ ok: boolean; pending?: boolean; email?: string }>('/api/auth/link/claim', body('POST', { requestId })),
   logout: () => call<{ ok: true }>('/api/auth/logout', { method: 'POST' }),
   decks: () => call<{ decks: DeckItem[]; studied: { cards: number; seconds: number } }>('/api/decks'),
   deck: (id: number) => call<DeckDetail>(`/api/decks/${id}`),

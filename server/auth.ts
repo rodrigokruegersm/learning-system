@@ -91,25 +91,23 @@ function anonClient(cfg: AuthConfig) {
   return createClient(cfg.supabaseUrl, cfg.supabaseAnonKey, { auth: { persistSession: false, autoRefreshToken: false } })
 }
 
-/** Emails a one-time sign-in code. Never creates an account: only an existing user gets a code. */
-export async function sendEmailCode(cfg: AuthConfig, email: string): Promise<{ email: string }> {
+/** Emails a one-time sign-in link. Never creates an account: only an existing user gets one. */
+export async function sendLoginLink(cfg: AuthConfig, email: string, redirectTo: string): Promise<{ email: string }> {
   const cleanEmail = allowed(cfg, email)
-  const { error } = await anonClient(cfg).auth.signInWithOtp({ email: cleanEmail, options: { shouldCreateUser: false } })
+  const { error } = await anonClient(cfg).auth.signInWithOtp({ email: cleanEmail, options: { shouldCreateUser: false, emailRedirectTo: redirectTo } })
   if (error) {
     if (error.status === 429 || /rate limit|security purposes/i.test(error.message)) {
-      throw new Error('Too many codes were requested. Wait a few minutes and try again, or use your password.')
+      throw new Error('Too many sign-in emails were requested. Wait a few minutes and try again, or use your password.')
     }
     if (/signups not allowed|not found/i.test(error.message)) throw new Error('That account does not have access to this library.')
-    throw new Error('Could not send the code. Try again in a moment.')
+    throw new Error('Could not send the email. Try again in a moment.')
   }
   return { email: cleanEmail }
 }
 
-export async function loginWithEmailCode(cfg: AuthConfig, email: string, code: string): Promise<{ sub: string; email: string }> {
-  const cleanEmail = allowed(cfg, email)
-  const token = code.replace(/\D/g, '')
-  if (token.length < 6 || token.length > 10) throw new Error('Enter the code from the email.')
-  const { data, error } = await anonClient(cfg).auth.verifyOtp({ email: cleanEmail, token, type: 'email' })
-  if (error || !data.user) throw new Error('That code is wrong or has expired. Ask for a new one.')
-  return { sub: data.user.id, email: data.user.email ?? cleanEmail }
+/** Resolves the access token Supabase hands back after the emailed link is opened. */
+export async function userFromAccessToken(cfg: AuthConfig, accessToken: string): Promise<{ sub: string; email: string }> {
+  const { data, error } = await anonClient(cfg).auth.getUser(accessToken)
+  if (error || !data.user?.email) throw new Error('That sign-in link is not valid any more. Ask for a new one.')
+  return { sub: data.user.id, email: allowed(cfg, data.user.email) }
 }

@@ -1,15 +1,16 @@
 import { Hono, type Context } from 'hono'
+import { randomBytes } from 'node:crypto'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { extname, join, normalize } from 'node:path'
 import {
   buildSessionCookie,
   clearSessionCookie,
   createSessionToken,
-  loginWithEmailCode,
   loginWithSupabase,
   readCookie,
-  sendEmailCode,
+  sendLoginLink,
   SESSION_COOKIE,
+  userFromAccessToken,
   verifySessionToken,
   type AuthConfig,
 } from './auth.ts'
@@ -103,17 +104,58 @@ export function createApp(cfg: AppConfig) {
     return signIn(c, await loginWithSupabase(cfg.auth, body.email ?? '', body.password ?? ''))
   })
 
-  app.post('/api/auth/code', async (c) => {
-    if (!cfg.auth) return c.json({ ok: true, email: null })
+  // Sign-in by emailed link. The device that asks keeps a request id and polls; the link, opened
+  // anywhere, approves that request. So an installed app signs in even if the link opens in a browser.
+  type LoginRequest = { email: string; exp: number; user?: { sub: string; email: string } }
+  const LOGIN_TTL_MS = 15 * 60 * 1000
+  const loginKey = (requestId: unknown) => {
+    if (typeof requestId !== 'string' || !/^[a-f0-9]{48}$/.test(requestId)) throw new Problem('That sign-in request is not valid. Ask for a new link.')
+    return `login:${requestId}`
+  }
+  const loginRequest = async (requestId: unknown): Promise<{ key: string; req: LoginRequest }> => {
+    const key = loginKey(requestId)
+    const raw = await getMeta(db, key)
+    const req = raw ? (JSON.parse(raw) as LoginRequest) : null
+    if (!req || req.exp < Date.now()) {
+      if (req) await db.run('DELETE FROM meta WHERE key = ?', key)
+      throw new Problem('That sign-in request has expired. Ask for a new link.')
+    }
+    return { key, req }
+  }
+
+  app.post('/api/auth/link', async (c) => {
+    if (!cfg.auth) return c.json({ ok: true, requestId: null })
     const body = (await c.req.json().catch(() => ({}))) as { email?: string }
-    const sent = await sendEmailCode(cfg.auth, body.email ?? '')
-    return c.json({ ok: true, email: sent.email })
+    const requestId = randomBytes(24).toString('hex')
+    const proto = c.req.header('x-forwarded-proto') ?? new URL(c.req.url).protocol.replace(':', '')
+    const host = c.req.header('x-forwarded-host') ?? c.req.header('host') ?? new URL(c.req.url).host
+    const sent = await sendLoginLink(cfg.auth, body.email ?? '', `${proto}://${host}/?login=${requestId}`)
+    await db.run("DELETE FROM meta WHERE key LIKE 'login:%'")
+    await setMeta(db, loginKey(requestId), JSON.stringify({ email: sent.email, exp: Date.now() + LOGIN_TTL_MS } satisfies LoginRequest))
+    return c.json({ ok: true, requestId })
   })
 
-  app.post('/api/auth/verify', async (c) => {
+  app.post('/api/auth/link/approve', async (c) => {
     if (!cfg.auth) return c.json({ ok: true, email: null })
-    const body = (await c.req.json().catch(() => ({}))) as { email?: string; code?: string }
-    return signIn(c, await loginWithEmailCode(cfg.auth, body.email ?? '', body.code ?? ''))
+    const body = (await c.req.json().catch(() => ({}))) as { requestId?: string; accessToken?: string; here?: boolean }
+    const { key, req } = await loginRequest(body.requestId)
+    const user = await userFromAccessToken(cfg.auth, body.accessToken ?? '')
+    if (user.email !== req.email) throw new Problem('That sign-in link belongs to a different account.')
+    if (body.here) {
+      await db.run('DELETE FROM meta WHERE key = ?', key)
+      return signIn(c, user)
+    }
+    await setMeta(db, key, JSON.stringify({ ...req, user } satisfies LoginRequest))
+    return c.json({ ok: true, email: user.email })
+  })
+
+  app.post('/api/auth/link/claim', async (c) => {
+    if (!cfg.auth) return c.json({ ok: true, email: null })
+    const body = (await c.req.json().catch(() => ({}))) as { requestId?: string }
+    const { key, req } = await loginRequest(body.requestId)
+    if (!req.user) return c.json({ ok: false, pending: true })
+    await db.run('DELETE FROM meta WHERE key = ?', key)
+    return signIn(c, req.user)
   })
 
   app.post('/api/auth/logout', (c) => {
