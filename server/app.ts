@@ -1,12 +1,14 @@
-import { Hono } from 'hono'
+import { Hono, type Context } from 'hono'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { extname, join, normalize } from 'node:path'
 import {
   buildSessionCookie,
   clearSessionCookie,
   createSessionToken,
+  loginWithEmailCode,
   loginWithSupabase,
   readCookie,
+  sendEmailCode,
   SESSION_COOKIE,
   verifySessionToken,
   type AuthConfig,
@@ -87,15 +89,31 @@ export function createApp(cfg: AppConfig) {
     return c.json({ authRequired: true, authenticated: !!s, email: s?.email ?? null })
   })
 
-  app.post('/api/auth/login', async (c) => {
-    if (!cfg.auth) return c.json({ ok: true, email: null })
-    const body = (await c.req.json().catch(() => ({}))) as { email?: string; password?: string }
-    const user = await loginWithSupabase(cfg.auth, body.email ?? '', body.password ?? '')
-    const token = createSessionToken(user, cfg.auth.jwtSecret)
+  const signIn = async (c: Context, user: { sub: string; email: string }) => {
+    const token = createSessionToken(user, cfg.auth!.jwtSecret)
     const secure = c.req.header('x-forwarded-proto') === 'https' || c.req.url.startsWith('https://')
     c.header('set-cookie', buildSessionCookie(token, secure))
     await recordActivity(db, { kind: 'login', day: parseDay(c.req.header('x-local-day')), label: 'Signed in', oncePerDay: true }).catch(() => undefined)
     return c.json({ ok: true, email: user.email })
+  }
+
+  app.post('/api/auth/login', async (c) => {
+    if (!cfg.auth) return c.json({ ok: true, email: null })
+    const body = (await c.req.json().catch(() => ({}))) as { email?: string; password?: string }
+    return signIn(c, await loginWithSupabase(cfg.auth, body.email ?? '', body.password ?? ''))
+  })
+
+  app.post('/api/auth/code', async (c) => {
+    if (!cfg.auth) return c.json({ ok: true, email: null })
+    const body = (await c.req.json().catch(() => ({}))) as { email?: string }
+    const sent = await sendEmailCode(cfg.auth, body.email ?? '')
+    return c.json({ ok: true, email: sent.email })
+  })
+
+  app.post('/api/auth/verify', async (c) => {
+    if (!cfg.auth) return c.json({ ok: true, email: null })
+    const body = (await c.req.json().catch(() => ({}))) as { email?: string; code?: string }
+    return signIn(c, await loginWithEmailCode(cfg.auth, body.email ?? '', body.code ?? ''))
   })
 
   app.post('/api/auth/logout', (c) => {

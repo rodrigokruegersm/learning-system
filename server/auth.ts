@@ -77,3 +77,39 @@ export async function loginWithSupabase(cfg: AuthConfig, email: string, password
   if (error || !data.user) throw new Error('Invalid email or password.')
   return { sub: data.user.id, email: data.user.email ?? cleanEmail }
 }
+
+function allowed(cfg: AuthConfig, email: string): string {
+  const cleanEmail = email.trim().toLowerCase()
+  if (!cleanEmail) throw new Error('Enter your email.')
+  if (cfg.allowedEmail && cleanEmail !== cfg.allowedEmail.trim().toLowerCase()) {
+    throw new Error('That account does not have access to this library.')
+  }
+  return cleanEmail
+}
+
+function anonClient(cfg: AuthConfig) {
+  return createClient(cfg.supabaseUrl, cfg.supabaseAnonKey, { auth: { persistSession: false, autoRefreshToken: false } })
+}
+
+/** Emails a one-time sign-in code. Never creates an account: only an existing user gets a code. */
+export async function sendEmailCode(cfg: AuthConfig, email: string): Promise<{ email: string }> {
+  const cleanEmail = allowed(cfg, email)
+  const { error } = await anonClient(cfg).auth.signInWithOtp({ email: cleanEmail, options: { shouldCreateUser: false } })
+  if (error) {
+    if (error.status === 429 || /rate limit|security purposes/i.test(error.message)) {
+      throw new Error('Too many codes were requested. Wait a few minutes and try again, or use your password.')
+    }
+    if (/signups not allowed|not found/i.test(error.message)) throw new Error('That account does not have access to this library.')
+    throw new Error('Could not send the code. Try again in a moment.')
+  }
+  return { email: cleanEmail }
+}
+
+export async function loginWithEmailCode(cfg: AuthConfig, email: string, code: string): Promise<{ sub: string; email: string }> {
+  const cleanEmail = allowed(cfg, email)
+  const token = code.replace(/\D/g, '')
+  if (token.length < 6 || token.length > 10) throw new Error('Enter the code from the email.')
+  const { data, error } = await anonClient(cfg).auth.verifyOtp({ email: cleanEmail, token, type: 'email' })
+  if (error || !data.user) throw new Error('That code is wrong or has expired. Ask for a new one.')
+  return { sub: data.user.id, email: data.user.email ?? cleanEmail }
+}
